@@ -609,8 +609,10 @@ def _generate_report(args: argparse.Namespace, outdir: Path) -> None:
         written = report.build_report(
             outdir, title=args.report_title or report.DEFAULT_TITLE, logo=args.report_logo, registry=args.registry,
             save_snapshot=bool(args.registry and args.update_registry), sequencing_status=args.sequencing_status,
+            network_page=args.report_network_page, network_style=args.report_network_style,
+            min_cluster_size=args.report_min_cluster_size,
         )
-        print(f"One-page report: {written}")
+        print(f"Report: {written}")
         pdf = report.write_pdf(written, written.with_suffix(".pdf"))
         print(f"Report PDF: {pdf}" if pdf else "No PDF was written (Chrome or Chromium not found; HCV_CHROME names one). "
               "Open report.html in any browser and click 'Save as PDF'.")
@@ -794,9 +796,21 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "After clustering, write report.html and report.pdf: a one-page progress report that also shows what "
+            "After clustering, write report.html and report.pdf: a progress report that also shows what "
             "changed since the last report saved to the registry. Default: from your settings, else off."
         ),
+    )
+    run_parser.add_argument(
+        "--report-network-page", action="store_true",
+        help="With --generate-report: add a second page that draws every cluster once, under a heatmap with a row of statistics for each",
+    )
+    run_parser.add_argument(
+        "--report-min-cluster-size", type=int, default=2, metavar="N",
+        help=adv("With --report-network-page: only draw clusters of at least N sequences (default: 2, every cluster)"),
+    )
+    run_parser.add_argument(
+        "--report-network-style", choices=("heatmap", "panels"), default="heatmap",
+        help=adv("With --report-network-page: the heatmap page (default), or four maps coloured by location, age, sex and injecting drug use"),
     )
     run_parser.add_argument("--report-title", metavar="STR", default=None, help=adv("Report heading (default: the H2Seq title)"))
     run_parser.add_argument(

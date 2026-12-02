@@ -65,6 +65,7 @@ OUTPUT_FIELDS = (
     "location",
     "test_centre",
     "moved_6m",
+    "previous_centre",
     "two_by_two",
     "DOB",
     "sex",
@@ -215,7 +216,49 @@ def yes_no_label(value: bool | None) -> str:
     return UNKNOWN_LABEL if value is None else ("Yes" if value else "No")
 
 
-def convert_row(get, notes: list[str]) -> dict[str, str]:
+PREVIOUS_CENTRE = re.compile(r"^Previous \d+ centre$")
+
+
+def previous_blocks(header: list[str]) -> list[tuple[int, int, int]]:
+    """Column positions (centre, date in, date out) of each "Previous N centre" block.
+
+    "Date in:" and "Date out:" are repeated headers, so they are found by position: they sit three and four columns
+    after the centre.
+    """
+    return [
+        (position, position + 3, position + 4)
+        for position, name in enumerate(header)
+        if PREVIOUS_CENTRE.match(name) and header[position + 3:position + 5] == ["Date in:", "Date out:"]
+    ]
+
+
+def latest_previous_centre(row: list[str], blocks: list[tuple[int, int, int]], current: str = "") -> str:
+    """The centre before the current one: the other centre the participant left most recently (latest "Date out", else "Date in").
+
+    The previous locations are custodial stays, so a move between units of the current centre is listed too; those
+    are skipped. With no usable dates, the first one listed. Blank if every previous stay was at the current centre.
+    """
+    best, best_key = "", None
+    for order, (centre_at, in_at, out_at) in enumerate(blocks):
+        centre = row[centre_at].strip() if centre_at < len(row) else ""
+        if not centre or centre.lower() == current.strip().lower():
+            continue
+        when = date.min
+        for position in (out_at, in_at):
+            try:
+                parsed = parse_date(row[position], "Date out:" if position == out_at else "Date in:") if position < len(row) else None
+            except RowProblem:
+                parsed = None
+            if parsed:
+                when = parsed
+                break
+        key = (when, -order)
+        if best_key is None or key > best_key:
+            best, best_key = centre, key
+    return best
+
+
+def convert_row(get, notes: list[str], previous=lambda current: "") -> dict[str, str]:
     first, last = initials(get(COL_FIRST)), initials(get(COL_LAST))
     dob = parse_date(get(COL_DOB), COL_DOB) or parse_date(get(COL_DOB_FALLBACK), COL_DOB_FALLBACK)
     interview = parse_date(get(COL_INTERVIEW), COL_INTERVIEW)
@@ -241,12 +284,14 @@ def convert_row(get, notes: list[str]) -> dict[str, str]:
         raise RowProblem("interview date is before date of birth")
 
     age = age_at(dob, interview)
+    moved = soft(lambda: yes_no_label(parse_yes_no(get(COL_MOVED), COL_MOVED)), notes)
     return {
         "sample_id": f"{first}{last}{compact_date(dob)}{sex[0]}{compact_date(interview)}",
         "sample_collection_date": long_date(interview),
         "location": get(COL_CENTRE).strip() or UNKNOWN_LABEL,
         "test_centre": get(COL_TEST_CENTRE).strip() or UNKNOWN_LABEL,
-        "moved_6m": soft(lambda: yes_no_label(parse_yes_no(get(COL_MOVED), COL_MOVED)), notes),
+        "moved_6m": moved,
+        "previous_centre": previous(get(COL_CENTRE)) if moved == "Yes" else "",  # blank unless the participant moved
         "two_by_two": first + last,
         "DOB": long_date(dob),
         "sex": sex[1],
@@ -272,6 +317,7 @@ def read_export(input_path: Path, encoding: str) -> tuple[list[dict[str, str]], 
         index: dict[str, int] = {}
         for position, name in enumerate(header):
             index.setdefault(name, position)
+        blocks = previous_blocks(header)
         absent = [name for name in REQUIRED_COLUMNS if name not in index]
         if absent:
             raise SystemExit("error: required column(s) not found: " + "; ".join(absent))
@@ -302,7 +348,7 @@ def read_export(input_path: Path, encoding: str) -> tuple[list[dict[str, str]], 
                 label += f" ({study_id})"
             notes: list[str] = []
             try:
-                record = convert_row(get, notes)
+                record = convert_row(get, notes, previous=lambda current, row=row: latest_previous_centre(row, blocks, current))
             except RowProblem as exc:
                 warnings.append(f"{label}: skipped: {exc}")
                 skipped += 1
@@ -331,7 +377,7 @@ def read_formatted(input_path: Path, encoding: str) -> list[dict[str, str]]:
     with input_path.open("r", encoding=encoding, newline="") as handle:
         reader = csv.DictReader(handle)
         fields = [name.strip() for name in reader.fieldnames or ()]
-        missing = [name for name in OUTPUT_FIELDS if name not in fields and name != "how_diagnosed"]  # older files lack it
+        missing = [name for name in OUTPUT_FIELDS if name not in fields and name not in ("how_diagnosed", "previous_centre")]  # older files lack them
         if missing:
             raise SystemExit(
                 f"error: {input_path} is missing column(s): {', '.join(missing)}. "
@@ -363,10 +409,10 @@ def read_location_map(path: Path, encoding: str) -> dict[str, str]:
 
 
 def apply_location_map(records: list[dict[str, str]], mapping: dict[str, str], warnings: list[str]) -> None:
-    """Rename the location and test_centre values in place; codes the map lacks are kept and listed once."""
+    """Rename the location, test_centre and previous_centre values in place; codes the map lacks are kept and listed once."""
     unmapped: set[str] = set()
     for record in records:
-        for field in ("location", "test_centre"):
+        for field in ("location", "test_centre", "previous_centre"):
             value = record.get(field, "")
             if value.lower() in mapping:
                 record[field] = mapping[value.lower()]
@@ -397,7 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--location-map", type=Path, metavar="CSV",
-        help="Two columns, centre code then location name (e.g. CES,Cessnock), applied to location and test_centre; "
+        help="Two columns, centre code then location name (e.g. CES,Cessnock), applied to location, test_centre and previous_centre; "
              "codes not in the file are kept and listed in a warning",
     )
     parser.add_argument("--encoding", default="utf-8-sig", help="Input encoding (default: utf-8-sig; try cp1252 if it fails)")

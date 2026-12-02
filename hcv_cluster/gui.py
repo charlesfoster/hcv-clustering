@@ -424,11 +424,24 @@ def _run_tab() -> None:
             st.error(reuse_error)
     config = _user_settings()
     write_report = st.checkbox(
-        "Generate the one-page report after clustering",
+        "Generate the report after clustering",
         value=config.generate_report,
-        help="Writes a one-page A4 report (PDF and HTML) for download. When the run saves its labels to the registry, it also shows what changed since the last report.",
+        help="Writes an A4 report (PDF and HTML) for download. When the run saves its labels to the registry, it also shows what changed since the last report.",
     )
 
+    network_page = st.checkbox(
+        "Add a page of cluster networks to the report",
+        disabled=not write_report,
+        help="A second page that draws every cluster once, with a row of statistics (size, dates, sex, ATSI, injecting, moves, age) for each.",
+    )
+    min_cluster_size = st.number_input(
+        "Smallest cluster to draw on the network page",
+        min_value=2,
+        value=2,
+        step=1,
+        disabled=not (write_report and network_page),
+        help="Clusters with fewer sequences than this are left off the network page. 2 draws every cluster.",
+    )
     uploaded_status = st.file_uploader(
         "Optional sequencing status CSV (for the report)",
         type=["csv"],
@@ -710,6 +723,8 @@ def _run_tab() -> None:
             else:
                 argv.append("--no-registry")  # the user chose none: ignore any registry in the settings file
             argv.append("--generate-report" if write_report else "--no-generate-report")
+            if write_report and network_page:
+                argv.extend(["--report-network-page", "--report-min-cluster-size", str(int(min_cluster_size))])
             if write_report and uploaded_status is not None:
                 status_path = outdir / "input_sequencing_status.csv"
                 status_path.write_bytes(uploaded_status.getvalue())

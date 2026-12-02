@@ -274,7 +274,7 @@ To find discordance, read `clusters.comparison.csv` for the clusters, `links.iap
 
 **Plots.** With `--plot-network`, the IAP clusters are plotted alongside the main ones as `iap_network.*` (overall and per subtype), and in the GUI **Clusters shown** switches the network between the main clusters and **IAP model**.
 
-### One-page progress report
+### Progress report
 
 `hcv-report RUN_DIR` (or `pixi run hcv-report RUN_DIR`) writes `RUN_DIR/report.html`: an A4 summary for a regular update. It is a standalone command, run on demand against the output folder of a finished run; `hcv-cluster run --generate-report` (or the tick box in the GUI, or `generate_report = true` in your settings) runs it for you at the end of a run, and never off by surprise: it is off unless asked for. Open the HTML in any browser and click its **Save as PDF** button (it opens the browser's print window; choose "Save as PDF"), or let `--pdf` / `--generate-report` make the PDF directly where Chrome or Chromium is installed. It reads files the run already wrote (`sample_audit.csv`, `metadata.surviving_samples.csv`, `links.csv`, and where present `label_changes.csv` and `run_info.json`). It has two bands:
 
@@ -282,6 +282,10 @@ To find discordance, read `clusters.comparison.csv` for the clusters, `links.iap
 - **Cluster information:** cluster statistics; a by-location table with every location (a column named `location`, `site` or `setting`, or one named with `--location-column`), where a cluster counts at every location it includes; a map of the five largest clusters coloured by location and drawn without a browser, so it works in the container; cluster timelines (a row per mapped cluster, a dot per sequence by collection date); and a table of those clusters by persistent label, keyed a to e to match the map, with each cluster's first and last sample and a dot showing whether it is active (a sample in the last `--active-months`, default 6, counted back from the latest sample in the data).
 
 The two time charts show the whole study, up to the last 36 months; older sequences are left off (the caption says how many) and clusters that continue earlier get an arrow. `--chart-months N` or `--chart-from YYYY-MM-DD` set the window. The map, timelines and table show the largest clusters of all time, even if inactive; `--active-only` limits them to active clusters.
+
+**Page two: cluster networks (opt-in).** With `--network-page` (`--report-network-page` on `hcv-cluster run`, or the tick box in the GUI), and when the run has links, a second page draws every cluster of two or more sequences once, sized by its number of sequences and coloured by location, with its number beside it. Under the map is a heatmap with a row for each cluster (labelled like `HCV-2612-021 (21)`, the number being the one on the map), largest first, whose columns are the cluster's sequences, sites, first and last sample, the share of members who are male, ATSI, injected in the last 6 months and moved centre, and the median age. Shares are of the members with the answer recorded; a dash means none is. `--min-cluster-size N` (`--report-min-cluster-size` on `hcv-cluster run`, or the box in the GUI) leaves out clusters with fewer than N sequences. `--network-style panels` (`--report-network-style` on `hcv-cluster run`) gives four maps instead, coloured by location, age, sex and injecting drug use. No sample identifiers are drawn.
+
+**Cluster reports.** `hcv-report RUN_DIR --cluster HCV-2611-001` (repeat `--cluster`, or use `--all-clusters`) writes `RUN_DIR/cluster_report.html`, one page per cluster, on its own: the progress report is not written again (`--pdf` adds a PDF). Each cluster stays on a single A4 page: the heatmap rows tighten for a large cluster and, if needed, the page shrinks to fit (down to half size, which holds a cluster of 60 or so). `--min-cluster-size 3` writes pages only for clusters of 3 or more sequences. Each page has a heatmap with a row for every sequence in order of collection date and a short, coloured cell for each of collection date, location, whether the person moved centre in the last 6 months and where they were before (`previous_centre`), age band, sex (M/F/U), ATSI (Aboriginal and/or Torres Strait Islander, Y/N), injecting drug use, how diagnosed and (when there is an earlier report to compare with) whether the sequence is new; a timeline with a row for each location; then a network of the cluster and a shaded "Sample similarity" matrix with a colour scale and no numbers (built from `iap_pairs.csv` when the IAP model ran; otherwise only the linked pairs are known and the rest are grey). The pages hold patient-level data and are marked **confidential**; nothing is suppressed. `--row-ids anonymous` (the default) labels the rows S01, S02... (meaningful only on that page), `--row-ids original` uses the sample IDs, which encode initials and date of birth, and `--no-row-ids` leaves the labels out.
 
 **Since the last report.** The funnel shows the sequences added, the largest clusters show their change (`+2`, or NEW), new sequences are circled on the map and timelines, and the headline figures count new and grown clusters; clusters are matched by persistent label. The comparison is with the last report saved to the registry: `hcv-report RUN_DIR --registry DIR --save-snapshot` (or any run that saves its labels with `--generate-report`) stores what the report showed in the registry's `last_report.json`, and the next report with `--registry` compares with it, so no old output folder has to be kept or remembered. `--since PREV_RUN_DIR` compares with a particular earlier run folder instead.
 
@@ -464,7 +468,7 @@ A registry is only useful if every run uses the same one, so a lab can set it on
 
 ```toml
 registry = "/shared/hcv/cluster_registry"   # the one registry for real runs
-generate_report = true                      # the GUI's "Generate the one-page report" box starts ticked (and `hcv-cluster run` writes it unless --no-generate-report)
+generate_report = true                      # the GUI's "Generate the report" box starts ticked (and `hcv-cluster run` writes it unless --no-generate-report)
 threads = 12                                # MAFFT threads
 ```
 
@@ -601,7 +605,7 @@ hcv_cluster/            the Python package (also pip-installable: pyproject.toml
   methods.py            region thresholds, SNP distance
   iap.py iap_support.py the IAP model: pairwise table and relatedness index; supported links and clusters
   plotting.py           network plots (CLI flags and the plot stage)
-  report.py             the standalone one-page HTML progress report (hcv-report)
+  report.py             the standalone HTML progress report (hcv-report)
   variants.py audit.py labels.py metadata.py viz.py gui.py workflow.py
   data/                 genotype panel, ICTV table, bundled GenBank references
 streamlit_app.py        GUI entry point

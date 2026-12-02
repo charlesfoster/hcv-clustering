@@ -80,7 +80,7 @@ def test_report_summarises_a_run_and_shows_no_identifiers(tmp_path: Path) -> Non
     assert "<td class='key'>a</td><td>HCV-0001</td>" in page and "<td class='key'>b</td><td>HCV-0002</td>" in page  # the map's keys
     assert "<b>–</b><span>new clusters since last report" in page and "first run in this registry" in page  # a first run has nothing to compare with
     assert "SMP-" not in page  # counts only, never a sample identifier
-    assert 'onclick="window.print()"' in page and "print-color-adjust: exact" in page and "<script" not in page  # a Save as PDF button, no other script
+    assert 'onclick="window.print()"' in page and "print-color-adjust: exact" in page and page.count("<script>") == 1 and "<script src" not in page  # a Save as PDF button and the inline fit-to-sheet script, nothing external
 
 
 def test_report_leaves_out_what_the_run_has_no_data_for(tmp_path: Path) -> None:
@@ -98,11 +98,13 @@ def test_report_leaves_out_what_the_run_has_no_data_for(tmp_path: Path) -> None:
 def test_report_flags_growth_since_an_earlier_run(tmp_path: Path) -> None:
     now = _run_dir(tmp_path)
     earlier = _run_dir(tmp_path, name="earlier", without=("SMP-A3", "SMP-B1", "SMP-B2"))  # cluster A had two members; B did not exist
-    page = report.build_report(now, since=earlier).read_text()
+    page = report.build_report(now, since=earlier, network_page=True, network_style="panels").read_text()
     assert "<b>8 <em>+3</em></b><span>passed QC" in page  # eight sequences, three of them new
     assert "<b>1</b><span>new clusters since last report" in page and "<b>1</b><span>existing clusters that grew" in page
     assert "<b class='new'>NEW</b>" in page and "<td class='num up'>+1</td>" in page and "3 new sequences" in page
-    assert page.count('r="5.2" fill="none"') == 6  # the three new sequences are circled on the map and on the timelines
+    first, second = page.split("Cluster networks")
+    assert first.count('r="5.2" fill="none"') == 6  # the three new sequences are circled on the map and on the timelines
+    assert second.count('r="5.2" fill="none"') == 12  # and in each of the four network panels
     assert "<em>" not in report.build_report(now).read_text()  # without --since nothing is flagged
     unlabelled = _run_dir(tmp_path, name="unlabelled", without=("SMP-A1", "SMP-A2", "SMP-B1", "SMP-B2"))
     with pytest.raises(ValueError, match="persistent cluster labels"):
@@ -222,3 +224,69 @@ def test_sequencing_status_adds_only_samples_that_never_reached_the_input(tmp_pa
     assert "<b>10</b><span>samples collected" in plain  # no sheet: as before
     with pytest.raises(ValueError, match="'sample_id' and 'status'"):
         report.read_sequencing_status(_write(tmp_path / "bad.csv", ["id", "state"], [{"id": "a", "state": "b"}]))
+
+
+def test_report_has_a_second_page_of_cluster_networks_when_there_are_links(tmp_path: Path) -> None:
+    run = _run_dir(tmp_path)
+    assert "Cluster networks" not in report.build_report(run, min_cell=3).read_text()  # opt-in
+    page = report.build_report(run, min_cell=3, network_page=True, network_style="panels").read_text()
+    second = page.split("Cluster networks", 1)[1]
+    assert all(f"<h2>{title}</h2>" in second for title in ("Location", "Age", "Sex", "Injecting drug use"))
+    assert second.count("<svg") == 4 and "SMP-" not in page  # one map per column; no sample is named
+    (run / "links.csv").unlink()
+    assert "Cluster networks" not in report.build_report(run, min_cell=3, network_page=True).read_text()
+
+
+def test_cluster_report_has_a_heatmap_row_for_each_sequence_and_hides_ids_unless_asked(tmp_path: Path) -> None:
+    from hcv_cluster import cluster_report
+
+    run = _run_dir(tmp_path)
+    anonymous = cluster_report.build_cluster_report(run, ["HCV-0001"]).read_text()
+    assert "Cluster HCV-0001" in anonymous and "CONFIDENTIAL" in anonymous
+    assert all(f"S0{i}" in anonymous for i in (1, 2, 3)) and "S04" not in anonymous  # three sequences in cluster A
+    assert "SMP-" not in anonymous and "Clinic Y" in anonymous
+    assert "<th>ATSI</th>" in anonymous and "Aboriginal and/or TSI" not in anonymous and ">Y</td>" in anonymous  # Y/N, not the long answer
+    assert ">M</td>" in anonymous and ">F</td>" in anonymous and "Male" not in anonymous  # M/F/U, and the age in a band
+    assert ">25–34</td>" in anonymous and ">22</td>" not in anonymous and "<h2>Timeline</h2>" in anonymous
+    assert "SMP-A1" in cluster_report.build_cluster_report(run, ["HCV-0001"], row_ids="original").read_text()
+    none = cluster_report.build_cluster_report(run, ["1a_C0001"], row_ids=None).read_text()  # the cluster id works too
+    assert "SMP-" not in none and "S01" not in none
+    both = cluster_report.build_cluster_report(run).read_text()  # no cluster named: every cluster of 2+ sequences
+    assert both.count("<h1>Cluster ") == 2
+    big = cluster_report.build_cluster_report(run, min_cluster_size=3).read_text()  # cluster A has three sequences, B two
+    assert big.count("<h1>Cluster ") == 1 and "Cluster HCV-0001" in big and "function fit()" in big
+    with pytest.raises(ValueError, match="fewer than 3 sequences"):
+        cluster_report.build_cluster_report(run, ["HCV-0002"], min_cluster_size=3)
+    with pytest.raises(ValueError, match="at least 2"):
+        cluster_report.build_cluster_report(run, min_cluster_size=1)
+    with pytest.raises(ValueError, match="no cluster of two or more sequences named NOPE"):
+        cluster_report.build_cluster_report(run, ["NOPE"])
+
+
+def test_cluster_report_never_repeats_a_colour_for_two_locations(tmp_path: Path) -> None:
+    from hcv_cluster import cluster_report
+
+    run = tmp_path / "many"
+    run.mkdir()
+    samples = [f"SMP-{i:02d}" for i in range(12)]
+    _write(run / "metadata.surviving_samples.csv", ["sample_id", "genotype", "cluster_id", "cluster_label", "cluster_size", "Location"],
+           [{"sample_id": s, "genotype": "1a", "cluster_id": "1a_C0001", "cluster_label": "HCV-0001", "cluster_size": 12,
+             "Location": f"Site {i:02d}"} for i, s in enumerate(samples)])
+    _write(run / "links.csv", ["source", "target", "distance"], [{"source": a, "target": b, "distance": "0.01"} for a, b in zip(samples, samples[1:])])
+    page = cluster_report.build_cluster_report(run, ["HCV-0001"]).read_text()
+    swatches = page.count("<i style='background:")
+    assert swatches == len(cluster_report.CLUSTER_COLOURS) + 1 and "Other locations" in page  # one grey for all the rest, none repeated
+    assert len(set(cluster_report.CLUSTER_COLOURS)) == len(cluster_report.CLUSTER_COLOURS)
+
+
+def test_network_page_can_draw_every_cluster_once_over_a_heatmap_with_a_row_for_each(tmp_path: Path) -> None:
+    run = _run_dir(tmp_path)
+    page = report.build_report(run, min_cell=3, network_page=True).read_text()  # the heatmap is the default style
+    second = page.split("Cluster networks", 1)[1]
+    assert second.count("<svg") == 1 and "Cluster profiles" in second and "<h2>Location</h2>" not in second  # one map, not four
+    assert second.count("<td class='cid'>") == 2 and "Male %" in second and "Median age" in second  # a row for each of the two clusters
+    assert "SMP-" not in page and "function fit()" in page  # the page also shrinks itself to its sheet when a pixel too tall
+    only_big = report.build_report(run, min_cluster_size=3, network_page=True).read_text().split("Cluster networks", 1)[1]
+    assert only_big.count("<td class='cid'>") == 1 and "3+ sequences" in only_big  # the two-sequence cluster is left off
+    with pytest.raises(ValueError, match="network_style"):
+        report.build_report(run, network_page=True, network_style="bogus")

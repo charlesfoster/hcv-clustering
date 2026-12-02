@@ -142,7 +142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     registry = _registry(current.registry, a.registry, ask)
     report = a.generate_report
     if report is None:
-        report = _yes("\nStart the GUI's 'Generate the one-page report after clustering' box ticked?", current.generate_report) if ask else current.generate_report
+        report = _yes("\nStart the GUI's 'Generate the report after clustering' box ticked?", current.generate_report) if ask else current.generate_report
     threads = a.threads
     if threads is None:
         default = current.threads or min(os.cpu_count() or 1, 8)

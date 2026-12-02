@@ -4,6 +4,14 @@ All notable changes to hcv-cluster. The format follows [Keep a Changelog](https:
 see [docs/RELEASING.md](docs/RELEASING.md) for what each kind of version bump means. Anything that can
 change which sequences cluster together for the same input is called out as **results-affecting**.
 
+## [0.3.0] - 2026-12-02
+
+### Added
+- **Cluster networks page** in the report, opt-in (`hcv-report --network-page`, `hcv-cluster run --report-network-page`, a tick box in the GUI): a second page draws every cluster of 2+ sequences once, sized by its number of sequences, over a heatmap with a row of statistics for each cluster (sequences, sites, first and last sample, and the share male, ATSI, injecting in the last 6 months and moved, with the median age). `--network-style panels` / `--report-network-style panels` gives four maps (location, age, sex, injecting) instead. It is left out when the run has no links.
+- **`--min-cluster-size N`** (`hcv-report`; `--report-min-cluster-size` on `hcv-cluster run`; a box in the GUI): draw only clusters of at least N sequences on the network page and in the cluster reports (default 2, every cluster).
+- **`previous_centre`** column in `h2seq_metadata.py`'s output: for someone who moved centre in the last 6 months, the other centre they left most recently (REDCap's previous locations include moves between units, which are skipped); blank otherwise. Metadata built without it still works; the cluster report then leaves the prior-location column out.
+- **Cluster reports** (`hcv-report RUN_DIR --cluster LABEL`, `--all-clusters`, `--row-ids anonymous|original`, `--no-row-ids`): one confidential page per cluster, written without the progress report and always on a single A4 page, with a heatmap of short epidemiological cells for each sequence (age band, sex M/F/U, ATSI Y/N, whether and from where the person moved in the last 6 months), a timeline with a row for each location, a network and a shaded sample-similarity matrix.
+
 ## [0.2.0] - 2026-11-12
 
 First versioned release, and the first that can run as a Nextflow pipeline.
@@ -29,7 +37,7 @@ First versioned release, and the first that can run as a Nextflow pipeline.
 - **Subtype and repeat tags on FASTA IDs are dropped** (`S_1a`, `S_3a_TR2` become `S`) when the input is read, with a note saying how many; two tagged records of one sample are then handled as a mixed infection.
 - **Dated output folders and alignment reuse from the registry:** `--outdir` now defaults to `results_YYYY-MM-DD` (`_2`, `_3`... if it exists, in the GUI too), so a run does not overwrite an earlier one. The registry records each run's absolute output folder, and the GUI's **Reuse alignments from a previous run** box fills in the last saved run's folder from it.
 - **Samples collected but not sequenced** (`--sequencing-status CSV` on `hcv-report` and `hcv-cluster run`, an upload in the GUI): the report's funnel counts, as collected, the samples the sheet lists that are not in the input FASTA, and notes how many are not sequenced or pending (statuses `sequenced`, `not_attempted`, `pending`; a sample marked `sequenced` that is not in the FASTA is named in a warning). The FASTA decides what was sequenced, so the sheet need not be complete or consistent, and subtype or repeat tags on its IDs (`_1a`, `_3a_TR2`) are dropped; the snapshot stores the collected count for the next report.
-- **One-page progress report** (`hcv-report RUN_DIR`): a standalone command, run when a report is wanted (or at the
+- **Progress report** (`hcv-report RUN_DIR`): a standalone command, run when a report is wanted (or at the
   end of a run with `--generate-report`; off unless asked for). Writes `report.html`, an A4 summary of a finished run: the sequence funnel, cluster
   statistics, age, sex, Indigenous status, injecting and diagnosis breakdowns from the metadata, collection months,
   a by-location table, a map of the five largest clusters and registry changes since the last report.

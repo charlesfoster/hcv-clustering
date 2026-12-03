@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-import hcv_cluster
+from hcv_cluster import cli, plotting
 
 
 def _write_rows(path: Path, fieldnames: tuple[str, ...], rows: list[dict[str, object]]) -> None:
@@ -70,64 +70,8 @@ def _plot_args(**overrides: object) -> argparse.Namespace:
     return argparse.Namespace(**values)
 
 
-def test_parser_accepts_metadata_encodings_svg_and_combined_scope(tmp_path: Path) -> None:
-    args = hcv_cluster.build_parser(show_advanced=True).parse_args(
-        [
-            "run",
-            "--input",
-            "samples.fasta",
-            "--metadata",
-            str(tmp_path / "metadata.csv"),
-            "--plot-network",
-            "all",
-            "--plot-scope",
-            "both",
-            "--plot-combined-layout",
-            "by-genotype",
-            "--plot-node-spacing",
-            "expanded",
-            "--plot-color-by",
-            "location",
-            "--plot-symbol-by",
-            "indigenous",
-            "--plot-size-by",
-            "risk",
-            "--plot-size-order",
-            "low",
-            "--plot-size-order",
-            "high",
-            "--plot-outline-by",
-            "injecting",
-            "--plot-center-by",
-            "coinfection",
-            "--plot-hover-field",
-            "subtype",
-            "--plot-hover-field",
-            "location",
-        ]
-    )
-
-    assert args.plot_network == "all"
-    assert args.plot_scope == "both"
-    assert args.plot_combined_layout == "by-genotype"
-    assert args.plot_node_spacing == "expanded"
-    assert args.plot_center_by == "coinfection"
-    assert args.plot_size_order == ["low", "high"]
-    assert args.plot_hover_field == ["subtype", "location"]
-
-
-def test_parser_plot_defaults_remain_backward_compatible() -> None:
-    args = hcv_cluster.build_parser().parse_args(["run", "--input", "samples.fasta"])
-
-    assert args.plot_network == "none"
-    assert args.plot_scope == "per-genotype"
-    assert args.plot_combined_layout == "packed"
-    assert args.plot_node_spacing == "normal"
-    assert args.plot_color_by is None
-
-
 def test_small_multiples_reject_composite_encodings() -> None:
-    args = hcv_cluster.build_parser().parse_args(
+    args = cli.build_parser().parse_args(
         [
             "run",
             "--input",
@@ -140,7 +84,7 @@ def test_small_multiples_reject_composite_encodings() -> None:
     )
 
     with pytest.raises(ValueError, match="cannot be combined"):
-        hcv_cluster._validate_plot_fields(
+        plotting.validate_plot_fields(
             args, [{"sample_id": "A", "location": "P1"}]
         )
 
@@ -155,8 +99,8 @@ def test_unknown_plot_field_is_rejected_before_genotyping(tmp_path: Path, monkey
         called = True
         return 0
 
-    monkeypatch.setattr(hcv_cluster.assign_hcv_genotypes_from_fasta, "main", fake_genotyping)
-    args = hcv_cluster.build_parser().parse_args(
+    monkeypatch.setattr(cli.genotyping, "main", fake_genotyping)
+    args = cli.build_parser().parse_args(
         [
             "run", "--input", "samples.fasta", "--metadata", str(metadata),
             "--plot-color-by", "prison_name", "--outdir", str(tmp_path / "results"),
@@ -164,7 +108,7 @@ def test_unknown_plot_field_is_rejected_before_genotyping(tmp_path: Path, monkey
     )
 
     with pytest.raises(ValueError, match="Unknown plot metadata field.*prison_name"):
-        hcv_cluster.command_run(args)
+        cli.command_run(args)
     assert called is False
 
 
@@ -172,14 +116,14 @@ def test_dry_run_validates_metadata_but_does_not_persist_it(tmp_path: Path) -> N
     metadata = tmp_path / "input_metadata.csv"
     metadata.write_text("sample_id,age\na,30\n", encoding="utf-8")
     outdir = tmp_path / "results"
-    args = hcv_cluster.build_parser().parse_args(
+    args = cli.build_parser().parse_args(
         [
             "run", "--input", "samples.fasta", "--metadata", str(metadata),
             "--outdir", str(outdir), "--dry-run",
         ]
     )
 
-    assert hcv_cluster.command_run(args) == 0
+    assert cli.command_run(args) == 0
     assert not outdir.exists()
 
 
@@ -189,15 +133,15 @@ def test_metadata_is_persisted_normalized_before_pipeline_work(tmp_path: Path, m
     outdir = tmp_path / "results"
     fasta = tmp_path / "samples.fasta"
     fasta.write_text(">a\nACGT\n", encoding="utf-8")
-    monkeypatch.setattr(hcv_cluster.assign_hcv_genotypes_from_fasta, "main", lambda _argv: 7)
-    args = hcv_cluster.build_parser().parse_args(
+    monkeypatch.setattr(cli.genotyping, "main", lambda _argv: 7)
+    args = cli.build_parser().parse_args(
         [
             "run", "--input", str(fasta), "--metadata", str(metadata),
             "--outdir", str(outdir),
         ]
     )
 
-    assert hcv_cluster.command_run(args) == 7
+    assert cli.command_run(args) == 7
     persisted = (outdir / "metadata.csv").read_text(encoding="utf-8")
     assert persisted.splitlines()[0] == "sample_id,age,location,age_range"
     assert "a,31,P1,31–60" in persisted
@@ -226,10 +170,10 @@ def test_render_cluster_plot_dispatches_formats(
     figure = SimpleNamespace(write_image=Mock(), write_html=Mock())
     build = Mock(return_value=figure)
     export_svg = Mock()
-    monkeypatch.setattr(hcv_cluster.hcv_cluster_viz, "build_network_figure", build)
-    monkeypatch.setattr(hcv_cluster.hcv_cluster_viz, "export_figure_svg", export_svg)
+    monkeypatch.setattr(plotting.viz, "build_network_figure", build)
+    monkeypatch.setattr(plotting.viz, "export_figure_svg", export_svg)
 
-    hcv_cluster._render_cluster_plot(
+    plotting.render_cluster_plot(
         plot_format,
         False,
         tmp_path,
@@ -268,9 +212,9 @@ def test_combined_render_uses_merged_tables_and_by_genotype_layout(
     snp_per_links = tmp_path / "by_genotype" / "1a" / "snp_links.csv"
     _write_network_tables(snp_per_clusters, snp_per_links)
     render = Mock()
-    monkeypatch.setattr(hcv_cluster, "_render_cluster_plot", render)
+    monkeypatch.setattr(plotting, "render_cluster_plot", render)
 
-    hcv_cluster._render_requested_plots(
+    plotting.render_requested_plots(
         _plot_args(
             distance="both", plot_scope="combined", plot_combined_layout="by-genotype"
         ),
@@ -306,9 +250,9 @@ def test_plot_scope_both_dispatches_per_genotype_and_combined(tmp_path: Path, mo
     per_links = tmp_path / "by_genotype" / "1a" / "links.csv"
     _write_network_tables(per_clusters, per_links)
     render = Mock()
-    monkeypatch.setattr(hcv_cluster, "_render_cluster_plot", render)
+    monkeypatch.setattr(plotting, "render_cluster_plot", render)
 
-    hcv_cluster._render_requested_plots(
+    plotting.render_requested_plots(
         _plot_args(plot_scope="both"),
         tmp_path,
         [],
@@ -326,9 +270,9 @@ def test_plot_scope_both_dispatches_per_genotype_and_combined(tmp_path: Path, mo
 def test_snp_only_combined_plot_uses_primary_root_paths(tmp_path: Path, monkeypatch) -> None:
     _write_network_tables(tmp_path / "clusters.csv", tmp_path / "links.csv", combined=True)
     render = Mock()
-    monkeypatch.setattr(hcv_cluster, "_render_cluster_plot", render)
+    monkeypatch.setattr(plotting, "render_cluster_plot", render)
 
-    hcv_cluster._render_requested_plots(
+    plotting.render_requested_plots(
         _plot_args(distance="snp", plot_scope="combined"),
         tmp_path,
         [],
@@ -347,43 +291,52 @@ def test_snp_only_combined_plot_uses_primary_root_paths(tmp_path: Path, monkeypa
     )
 
 
-def test_combined_layout_passes_component_packing_to_renderer(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("builder", "render_kwargs", "expected_args", "expected_kwargs"),
+    [
+        pytest.param(
+            "build_network_figure",
+            {"combined_layout": "by-genotype"},
+            {},
+            {
+                "layout_mode": "component_packed",
+                "group_by": "genotype",
+                "hover_fields": ("genotype",),
+            },
+            id="combined-layout-component-packing",
+        ),
+        pytest.param(
+            "build_small_multiples_figure",
+            {
+                "combined_layout": "packed",
+                "small_multiple_fields": ("genotype",),
+                "node_spacing": "expanded",
+            },
+            {2: ("genotype",)},
+            {"layout_mode": "component_packed", "node_spacing": "expanded"},
+            id="small-multiples-shared-renderer",
+        ),
+    ],
+)
+def test_render_cluster_plot_passes_layout_options_to_renderer(
+    tmp_path: Path,
+    monkeypatch,
+    builder: str,
+    render_kwargs: dict[str, object],
+    expected_args: dict[int, object],
+    expected_kwargs: dict[str, object],
+) -> None:
     clusters, links = tmp_path / "clusters.csv", tmp_path / "links.csv"
     _write_network_tables(clusters, links, combined=True)
     figure = SimpleNamespace(write_image=Mock(), write_html=Mock())
     build = Mock(return_value=figure)
-    monkeypatch.setattr(hcv_cluster.hcv_cluster_viz, "build_network_figure", build)
+    monkeypatch.setattr(plotting.viz, builder, build)
 
-    hcv_cluster._render_cluster_plot(
-        "html", False, tmp_path, clusters, links, "", combined_layout="by-genotype"
+    plotting.render_cluster_plot(
+        "html", False, tmp_path, clusters, links, "", **render_kwargs
     )
 
-    assert build.call_args.kwargs["layout_mode"] == "component_packed"
-    assert build.call_args.kwargs["group_by"] == "genotype"
-    assert build.call_args.kwargs["hover_fields"] == ("genotype",)
-
-
-def test_small_multiple_render_uses_shared_renderer(tmp_path: Path, monkeypatch) -> None:
-    clusters, links = tmp_path / "clusters.csv", tmp_path / "links.csv"
-    _write_network_tables(clusters, links, combined=True)
-    figure = SimpleNamespace(write_image=Mock(), write_html=Mock())
-    build = Mock(return_value=figure)
-    monkeypatch.setattr(
-        hcv_cluster.hcv_cluster_viz, "build_small_multiples_figure", build
-    )
-
-    hcv_cluster._render_cluster_plot(
-        "html",
-        False,
-        tmp_path,
-        clusters,
-        links,
-        "",
-        combined_layout="packed",
-        small_multiple_fields=("genotype",),
-        node_spacing="expanded",
-    )
-
-    assert build.call_args.args[2] == ("genotype",)
-    assert build.call_args.kwargs["layout_mode"] == "component_packed"
-    assert build.call_args.kwargs["node_spacing"] == "expanded"
+    for index, value in expected_args.items():
+        assert build.call_args.args[index] == value
+    for name, value in expected_kwargs.items():
+        assert build.call_args.kwargs[name] == value

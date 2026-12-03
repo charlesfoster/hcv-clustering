@@ -4,6 +4,14 @@ All notable changes to hcv-cluster. The format follows [Keep a Changelog](https:
 see [docs/RELEASING.md](docs/RELEASING.md) for what each kind of version bump means. Anything that can
 change which sequences cluster together for the same input is called out as **results-affecting**.
 
+## [Unreleased]
+
+### Added
+- **`--exclude-samples FILE_OR_IDS`** (`hcv-cluster run`; `hcv-stage resolve-ids --exclude-samples`): leave samples out of a run, given as a file of IDs or as comma-separated IDs. They are audited as excluded on request (`sample_audit.csv`, new `excluded_samples.csv`), left out of the metadata tables, and not counted in the report, which says how many were left out. A registry is marked as being for full-set or exclusion runs (`hcv-stage label --sample-exclusion`) and refuses the other kind, so a registry for the full set is never shrunk by an exclusion run. Registries made before this are unaffected.
+- **`--label-prefix` is now a main option** (it was an advanced one, `hcv-cluster run --label-prefix`, and is in the GUI under "Leave samples out, or use a different label prefix", beside an upload for `--exclude-samples`). Its value is checked (letters, digits, underscores; labels read `PREFIX-YYMM-NNN`), and a registry now keeps the prefix its labels already have: a run with another is refused, so two label schemes, such as a full set and a run with `--exclude-samples`, stay apart in two registries.
+- **Run the commands from any folder** (`bin/install-commands`, `bin/hcv-cluster`): links `hcv-cluster`, `hcv-report`, `hcv-init`, `hcv-cluster-gui` and `hcv-stage` onto your `PATH` with the environment managed by pixi; updating is `git pull`.
+- `hcv-cluster --version` and `hcv-report --version`.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

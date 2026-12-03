@@ -44,7 +44,19 @@ Then install all dependencies into an isolated environment:
 pixi install
 ```
 
-Every command below is run from inside the `hcv-clustering` directory.
+Every command below is run from inside the `hcv-clustering` directory, as `pixi run <command>`.
+
+### Optional: run it from any folder
+
+To use `hcv-cluster`, `hcv-report`, `hcv-init`, `hcv-cluster-gui` and `hcv-stage` from anywhere, without `cd` or `pixi run`, put them on your `PATH` once:
+
+```bash
+bin/install-commands          # links them into ~/.local/bin (give another folder as the argument)
+export PATH="$HOME/.local/bin:$PATH"   # if that folder is not already on your PATH (add to ~/.zshrc or ~/.bashrc)
+hcv-cluster --help
+```
+
+The commands are links to one launcher in this checkout, which runs the code in this folder inside its pixi environment. The environment is set up on first use and again whenever `pixi.toml` or `pixi.lock` changes, so **updating is `git pull`** (or `git checkout vX.Y.Z`). Keep the checkout where it is: the links point to it. Pixi must be installed.
 
 ---
 
@@ -170,6 +182,21 @@ The same sample ID may appear on several FASTA records, for example when a mixed
 - Variants sharing a **genotype** are reduced to one per sample, so a person never appears twice in one network. `--duplicate-selection region-coverage` (the default) keeps the variant with the best coverage of the clustering region, falling back to the most complete sequence (most unambiguous A/C/G/T bases) when coverage ties; `--duplicate-selection completeness` keeps the most complete sequence.
 
 Cluster tables carry `base_sample_id` (the original ID) and `mixed_infection` (`true` when a sample had more than one distinct sequence). Metadata is joined on `base_sample_id`, so a single metadata row per person applies to every variant, and both fields can be used for plot encodings or hover. `sequence_variants.csv` records each repeated record's new name, genotype, completeness, region coverage, and whether it was kept or why it was dropped.
+
+### Leaving samples out
+
+`--exclude-samples` leaves samples out of a run, for example the residual samples in a lab's collection, or samples from another study:
+
+```bash
+hcv-cluster run -i all.fasta --metadata meta.csv --registry ~/registries/no_residuals --new-registry --update-registry \
+  --exclude-samples exclude.txt            # or: --exclude-samples H001,H002,H003
+```
+
+The argument is a file with one sample ID per line (a CSV with a `sample_id` column also works; blank lines and `#` comments are ignored) or IDs separated by commas. IDs are matched to the FASTA headers as written, after any subtype tag (`_1a`) is dropped. The run stops if none of the listed IDs is in the input. IDs in the list but not in the input are reported and ignored.
+
+- The excluded samples are not genotyped, clustered or counted. They are listed in `sample_audit.csv` (failed at `input`, with the reason) and in `excluded_samples.csv`, and left out of the metadata tables and the report. The report says how many were left out, and ignores them in `--sequencing-status`.
+- **Use a separate registry for such runs.** A registry for the full set would see the left-out samples as having disappeared and shrink or split its clusters. A registry is therefore marked as being for either full-set or exclusion runs, and refuses the other kind. The list itself may change between runs of the same registry (for example, as more residual samples are sequenced).
+- Cluster labels from an exclusion registry are not comparable with labels from the full set. Give such a run its own label prefix as well (`--label-prefix HCVX`, labels read `HCVX-2612-001`) so the two schemes cannot be mistaken for each other. A prefix is letters, digits and underscores, and a registry keeps the prefix it was started with: a later run with a different one is refused, so the schemes cannot mix. The GUI has both in "Leave samples out, or use a different label prefix".
 
 ### Sample metadata and plot appearance
 

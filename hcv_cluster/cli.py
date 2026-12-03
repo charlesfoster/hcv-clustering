@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from . import genotyping, iap, iap_support, labels, metadata, plotting, prep, provenance, report, settings, stages, variants, workflow
+from . import __version__, genotyping, iap, iap_support, labels, metadata, plotting, prep, provenance, report, settings, stages, variants, workflow
 
 
 from .methods import (  # noqa: F401  (re-exported for existing callers)
@@ -91,6 +91,7 @@ def _label_definition(args: argparse.Namespace) -> dict[str, object]:
         args.min_overlap,
         args.extra_tn93_args,
         args.snp_count_threshold,
+        bool(args.exclude_samples),
     )
 
 
@@ -114,6 +115,11 @@ def _check_label_options(args: argparse.Namespace) -> None:
     """Fail before any pipeline work if the registry cannot be used for this run."""
     if args.update_registry and args.registry is None:
         raise ValueError("--update-registry requires --registry")
+    for prefix in (args.label_prefix, args.iap_label_prefix):
+        labels.Registry().check_prefix("", prefix)  # a bad prefix stops the run now, not after the clustering
+    if args.exclude_samples and args.label_prefix == labels.DEFAULT_PREFIX:
+        print(f"Note: this run leaves samples out, so its clusters are not those of a full-set run, yet its labels start "
+              f"{labels.DEFAULT_PREFIX}- like theirs. Consider --label-prefix (for example {labels.DEFAULT_PREFIX}X) to tell the two schemes apart.")
     if args.label_date is not None:
         try:
             args.label_date = datetime.date.fromisoformat(args.label_date).isoformat()
@@ -128,8 +134,10 @@ def _check_label_options(args: argparse.Namespace) -> None:
         if not new:
             registry = labels.load_registry(args.registry)
             registry.check_definition(_label_track(args), _label_definition(args))
+            registry.check_prefix(_label_track(args), args.label_prefix)
             if args.iap_model:  # the IAP clusters are a second track in the same registry, pinned to their own definition
                 registry.check_definition(iap_support.TRACK, iap_support.label_definition(args.iap_min_index))
+                registry.check_prefix(iap_support.TRACK, args.iap_label_prefix)
         what = "will be created" if new else labels.describe(args.registry)
         print(f"Cluster label registry: {args.registry} ({what}); this run {'saves its labels' if args.update_registry else 'does not change it'}.")
     else:
@@ -289,14 +297,18 @@ def command_run(args: argparse.Namespace) -> int:
     suppress = _quiet_logging if not args.verbose else contextlib.nullcontext
 
     # --- Repeated FASTA IDs (e.g. mixed infections) ---
-    _input_records, variant_plan = stages.resolve_ids(input_path, None, None)
+    excluded_ids = variants.read_sample_list(args.exclude_samples) if args.exclude_samples else []
+    _input_records, variant_plan = stages.resolve_ids(input_path, None, None, excluded_ids)
     genotype_input = input_path
     if variant_plan.has_duplicates:
         genotype_input = outdir / "input.variants_resolved.fasta"
         prep.write_fasta_records(variant_plan.records, genotype_input)
         variants.write_variants_csv(variant_plan, outdir / variants.VARIANTS_FILENAME)
-        repeats = sum(1 for v in variant_plan.variants if v.status == "dropped_identical_repeat")
-        mixed = variant_plan.mixed_sample_ids()
+        if variant_plan.excluded_samples():
+            variants.write_excluded_csv(variant_plan, outdir / variants.EXCLUDED_FILENAME)
+    repeats = sum(1 for v in variant_plan.variants if v.status == "dropped_identical_repeat")
+    mixed = variant_plan.mixed_sample_ids()
+    if mixed or repeats:
         print(
             f"NOTE: repeated FASTA IDs found. {len(mixed)} sample(s) have distinct sequences "
             f"(renamed ID{variants.VARIANT_SEPARATOR}1, "
@@ -654,6 +666,7 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         epilog="Use --help-advanced to show all tuning options.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--version", action="version", version=f"hcv-cluster {__version__}")
     subparsers = parser.add_subparsers(dest="command")
 
     run_parser = subparsers.add_parser(
@@ -792,6 +805,17 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         help=adv("Save to the registry even if this input holds few of the samples it already labels"),
     )
     run_parser.add_argument(
+        "--exclude-samples",
+        metavar="FILE_OR_IDS",
+        default=None,
+        help=(
+            "Leave these samples out of the run: a file of sample IDs (one per line, or a CSV with a sample_id column), "
+            "or IDs separated by commas. Each is listed in sample_audit.csv and excluded_samples.csv as excluded on request. "
+            "Use a separate --registry for such runs: the registry for the full set would see the left-out "
+            "samples as having disappeared."
+        ),
+    )
+    run_parser.add_argument(
         "--generate-report",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -823,7 +847,11 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         "--label-prefix",
         metavar="STR",
         default=labels.DEFAULT_PREFIX,
-        help=adv("Prefix for newly created cluster labels (default: HCV)"),
+        help=(
+            "Prefix for new cluster labels, which read PREFIX-YYMM-NNN (default: HCV). Letters, digits and underscores. "
+            "A registry keeps the prefix it was started with, so give each label scheme (for example a run with "
+            "--exclude-samples) its own registry and prefix."
+        ),
     )
     run_parser.add_argument(
         "--label-date",

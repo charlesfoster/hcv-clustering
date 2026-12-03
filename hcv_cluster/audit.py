@@ -8,7 +8,8 @@ labelled FASTA of surviving samples, so the three can never disagree.
 
 Stages, in the order a sequence meets them:
 
-* ``input``: exact repeats of an earlier record with the same FASTA ID are dropped;
+* ``input``: exact repeats of an earlier record with the same FASTA ID are dropped, and so are samples
+  the run was asked to exclude (``--exclude-samples``);
 * ``genotyping``: the minimap2 panel assignment must pass its coverage/identity QC;
 * ``subtype``: the assigned subtype must be requested (``--genotype``) and have a
   configured reference genome;
@@ -95,6 +96,7 @@ class SampleAudit:
     cluster_label: str | None = None
     cluster_size: str = ""
     is_repeat: bool = False
+    is_excluded: bool = False
 
     def __post_init__(self) -> None:
         self.stages: dict[str, tuple[str, str]] = {stage: (NOT_RUN, "") for stage in STAGES}
@@ -230,6 +232,10 @@ def build_audit(
             audit.is_repeat = True
             audit.record("input", False, f"Redundant copy: {variant.detail}; the first copy was analysed")
             continue
+        if variant is not None and variant.status == variants.EXCLUDED:
+            audit.is_excluded = True
+            audit.record("input", False, "Excluded on request: the sample is in the list given to --exclude-samples")
+            continue
         audit.record(
             "input",
             True,
@@ -335,7 +341,7 @@ def write_metadata_tables(
 
     Rows are keyed by pipeline sequence ID (renamed mixed-infection variants keep their
     original ID in ``base_sample_id``, which is what the user's metadata is joined on).
-    Redundant exact repeats are not distinct sequences and appear only in the audit.
+    Redundant exact repeats are not distinct sequences, and excluded samples are not in the analysis; both appear only in the audit.
     """
     nodes = [
         {
@@ -350,7 +356,7 @@ def write_metadata_tables(
             "cluster_size": audit.cluster_size,
         }
         for audit in audits
-        if not audit.is_repeat
+        if not (audit.is_repeat or audit.is_excluded)
     ]
     joined = (
         metadata.join_metadata(nodes, metadata_rows)[0] if metadata_rows else nodes
@@ -385,7 +391,7 @@ def write_surviving_fasta(
     ``records`` is the variant-resolved record list, whose IDs match the audit's
     ``sample_id``.
     """
-    by_id = {audit.sample_id: audit for audit in audits if audit.survived and not audit.is_repeat}
+    by_id = {audit.sample_id: audit for audit in audits if audit.survived and not (audit.is_repeat or audit.is_excluded)}
     labelled = [
         prep.FastaRecord(
             labelled_header(

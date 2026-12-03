@@ -874,11 +874,13 @@ def build_report(
     ind_col = _pick(fields, indigenous_column, "indigenous")
     date_col = _pick(fields, date_column, "date")
 
-    sequenced = _sequenced_samples(audit)
+    left_out = {r["sample_id"] for r in _read(run_dir / variants.EXCLUDED_FILENAME)}
+    sequenced = _sequenced_samples(audit) - left_out  # samples the run was told to exclude are outside this report
     received = len(sequenced)
     absent: Counter = Counter()
     if sequencing_status is not None:
-        absent, _, status_warnings = _reconcile_status(read_sequencing_status(sequencing_status), sequenced)
+        status = {sample: value for sample, value in read_sequencing_status(sequencing_status).items() if sample not in left_out}
+        absent, _, status_warnings = _reconcile_status(status, sequenced)
         for warning in status_warnings:
             print(f"Warning: {warning}", file=sys.stderr)
     passed = sum(r["overall_status"] == "pass" for r in audit)
@@ -1020,6 +1022,8 @@ def build_report(
         labels = [datetime.date(y, m, 1).strftime("%b") + (f" ’{str(y)[2:]}" if m == 1 or i == 0 else "") for i, (y, m) in enumerate(span)]
         hidden = sum(n for k, n in all_months.items() if k < first)
         range_text = f"Samples collected {datetime.date(*min(all_months), 1):%b %Y} to {datetime.date(*last, 1):%b %Y}"
+        if left_out:
+            range_text += f" · {len(left_out)} sample{'s' if len(left_out) != 1 else ''} left out on request"
         if hidden:  # only the two time charts are windowed; everything else counts every sequence
             range_text += f" · time charts from {datetime.date(*first, 1):%b %Y}"
         earlier = f"; {hidden} earlier not shown" if hidden else ""
@@ -1149,6 +1153,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "Open it in a browser and click 'Save as PDF', or add --pdf.",
     )
     p.add_argument("run_dir", type=Path, help="Output folder of a finished run")
+    p.add_argument("--version", action="version", version=f"hcv-report {__version__}")
     p.add_argument("--out", type=Path, default=None, help=f"Where to write the report (default: RUN_DIR/{REPORT_FILENAME})")
     p.add_argument("--title", default=DEFAULT_TITLE)
     p.add_argument("--logo", type=Path, default=None, help="PNG, JPG or SVG for the top of the page (default: the bundled H2Seq logo)")

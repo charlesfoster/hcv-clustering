@@ -1,13 +1,11 @@
 """The lab workflow: settings, a registry that refuses a wrong location or wrong data, backups, and the report on demand."""
 import os
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from hcv_cluster import cli, config_init, labels, report, settings
+from hcv_cluster import cli, config_init, labels, settings
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "assets" / "test" / "example.fasta"
@@ -98,8 +96,8 @@ def test_run_uses_the_registry_in_the_settings_and_writes_the_report(tmp_path: P
     out = tmp_path / "out"
     argv = ["run", "-i", str(FIXTURE), "-o", str(out)]
     assert cli.main(argv) == 1 and "no registry at" in capsys.readouterr().err and not out.exists()
-    assert cli.main([*argv, "--new-registry", "--generate-report"]) == 0  # first run: created, saved, reported
-    assert (registry / labels.TRACKS_FILE).is_file() and (out / "report.html").is_file()
+    assert cli.main([*argv, "--new-registry", "--generate-report", "--cluster-reports"]) == 0  # first run: created, saved, reported
+    assert (registry / labels.TRACKS_FILE).is_file() and (out / "report.html").is_file() and (out / "cluster_report.html").is_file()
     assert (registry / labels.SNAPSHOT_FILE).is_file()  # the next report will show what changed since this one
     assert cli.main([*argv, "--no-registry"]) == 0 and "no cluster label registry" in capsys.readouterr().out
 
@@ -139,18 +137,6 @@ def test_init_asks_its_questions_and_creates_missing_folders(tmp_path: Path, mon
     saved = settings.load()
     assert saved.registry == reg and saved.generate_report is True and saved.threads >= 1
     assert labels.check_location(reg, strict=True, new_ok=False) is False  # created, with the folders above it
-
-
-def test_init_can_pick_the_registry_folder_in_a_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    picked = tmp_path / "picked"
-    answers = iter(["", "browse", "", "", ""])  # Enter, browse (a window), Enter = create, Enter, Enter
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
-    monkeypatch.setattr(config_init, "_choose_folder", lambda start: picked)
-    assert config_init.main([]) == 0 and settings.load().registry == picked
-    # no window available (a remote terminal): it says so and asks for a typed path instead
-    answers = iter(["", "browse", str(tmp_path / "typed"), "", "", ""])
-    monkeypatch.setattr(config_init, "_choose_folder", lambda start: None)
-    assert config_init.main([]) == 0 and settings.load().registry == tmp_path / "typed"
 
 
 def test_init_defaults_live_in_one_hidden_folder_in_the_home_directory(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -38,25 +38,35 @@ def test_excluded_samples_are_removed_audited_and_kept_out_of_the_metadata_table
     assert out.read_text().splitlines()[1:] == ["B,2,listed in --exclude-samples", "B,3,listed in --exclude-samples"]
 
 
-def test_a_registry_for_the_full_set_refuses_a_run_that_leaves_samples_out() -> None:
-    registry = labels.Registry()
-    registry.check_definition("tn93", {"metric": "tn93", "region": "e1-e2"})
+def test_a_registry_keeps_its_label_scheme_apart_from_another(tmp_path: Path) -> None:
+    full, partial = labels.Registry(), labels.Registry()
+    full.check_definition("tn93", {"metric": "tn93", "region": "e1-e2"})
+    partial.check_definition("tn93", {"metric": "tn93", "sample_exclusion": True})
+    with pytest.raises(labels.RegistryError, match="separate registry"):  # a run that leaves samples out, and the reverse
+        full.check_definition("tn93", {"metric": "tn93", "region": "e1-e2", "sample_exclusion": True})
     with pytest.raises(labels.RegistryError, match="separate registry"):
-        registry.check_definition("tn93", {"metric": "tn93", "region": "e1-e2", "sample_exclusion": True})
-    other = labels.Registry()
-    other.check_definition("tn93", {"metric": "tn93", "sample_exclusion": True})
-    with pytest.raises(labels.RegistryError, match="separate registry"):
-        other.check_definition("tn93", {"metric": "tn93"})
+        partial.check_definition("tn93", {"metric": "tn93"})
     with pytest.raises(labels.RegistryError, match="was created with"):  # any other change is still a different definition
-        other.check_definition("tn93", {"metric": "snp", "sample_exclusion": True})
+        partial.check_definition("tn93", {"metric": "snp", "sample_exclusion": True})
+
+    reg = tmp_path / "reg"
+    members = {("1a", f"s{i}"): "1a_C0001" for i in range(12)}
+    kwargs = dict(run_date="2026-12-04", outdir="out", commit=True)
+    _result, table, _registry = labels.label_run(reg, "tn93", {"metric": "tn93"}, members, run_id="r1", prefix="HCVX", **kwargs)
+    assert {row["label"] for row in table} == {"HCVX-2612-001"}
+    with pytest.raises(labels.RegistryError, match="--label-prefix HCVX"):  # a forgotten prefix would mix the schemes
+        labels.label_run(reg, "tn93", {"metric": "tn93"}, members, run_id="r2", prefix="HCV", **kwargs)
+    for bad in ("HCV-X", "1HCV", "", "A" * 17):
+        with pytest.raises(ValueError, match="label prefix"):
+            labels.Registry().check_prefix("tn93", bad)
 
 
 def test_a_run_leaves_the_listed_samples_out_and_uses_its_own_registry(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     if shutil.which("tn93") is None:
         pytest.skip("needs the clustering tools (pixi run -e nf test)")
     out, registry = tmp_path / "out", tmp_path / "reg"
-    base = ["run", "-i", str(FIXTURE), "--registry", str(registry), "--update-registry"]
-    assert cli.main([*base, "-o", str(out), "--exclude-samples", "clusterA_1,clusterA_2,nobody"]) == 0
+    base = ["run", "-i", str(FIXTURE), "--registry", str(registry)]
+    assert cli.main([*base, "--new-registry", "-o", str(out), "--exclude-samples", "clusterA_1,clusterA_2,nobody"]) == 0  # saves by default
     text = capsys.readouterr().out
     assert "2 sample(s) (3 record(s)) left out" in text and "1 listed sample(s) are not in the input" in text
     with (out / "sample_audit.csv").open() as handle:
@@ -70,16 +80,3 @@ def test_a_run_leaves_the_listed_samples_out_and_uses_its_own_registry(tmp_path:
     assert cli.main([*base, "-o", str(tmp_path / "full")]) == 1 and "separate registry" in capsys.readouterr().err
     assert cli.main([*base, "-o", str(tmp_path / "wrong"), "--exclude-samples", "nobody"]) == 1
     assert "none of them is in the input" in capsys.readouterr().err
-
-
-def test_a_registry_keeps_its_label_prefix_so_two_schemes_stay_apart(tmp_path: Path) -> None:
-    reg = tmp_path / "reg"
-    members = {("1a", f"s{i}"): "1a_C0001" for i in range(12)}
-    kwargs = dict(run_date="2026-12-04", outdir="out", commit=True)
-    _result, table, _registry = labels.label_run(reg, "tn93", {"metric": "tn93"}, members, run_id="r1", prefix="HCVX", **kwargs)
-    assert {row["label"] for row in table} == {"HCVX-2612-001"}
-    with pytest.raises(labels.RegistryError, match="--label-prefix HCVX"):  # a forgotten prefix would mix the schemes
-        labels.label_run(reg, "tn93", {"metric": "tn93"}, members, run_id="r2", prefix="HCV", **kwargs)
-    for bad in ("HCV-X", "1HCV", "", "A" * 17):
-        with pytest.raises(ValueError, match="label prefix"):
-            labels.Registry().check_prefix("tn93", bad)

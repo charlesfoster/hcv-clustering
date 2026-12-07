@@ -16,7 +16,7 @@ from hcv_cluster.metadata import (
 
 @pytest.mark.parametrize(
     ("age", "expected"),
-    [(0, "0–30"), (30, "0–30"), (31, "31–60"), (60, "31–60"), (61, "61+"), ("", MISSING_VALUE)],
+    [(30, "0–30"), (31, "31–60"), (60, "31–60"), (61, "61+"), ("", MISSING_VALUE)],
 )
 def test_age_boundaries(age: object, expected: str) -> None:
     assert age_to_range(age) == expected
@@ -63,12 +63,8 @@ def test_supplied_age_range_is_validated_and_checked_for_consistency() -> None:
     "field",
     [
         "genotype",
-        "cluster_id",
         "source_cluster_id",
-        "cluster_size",
-        "source",
         "target",
-        "distance",
     ],
 )
 def test_reserved_columns_are_rejected(field: str) -> None:

@@ -103,8 +103,8 @@ def _resolve_lab_defaults(args: argparse.Namespace) -> None:
         args.registry, args.update_registry = None, False
     elif args.registry is None and config.registry is not None:
         args.registry, args.registry_from_settings = config.registry, True
-    if args.update_registry is None:  # a registry from the settings is updated; one named on the command line only when asked
-        args.update_registry = args.registry_from_settings
+    if args.update_registry is None:  # a registry in use is updated, whether it came from the settings or --registry
+        args.update_registry = args.registry is not None
     if args.threads is None:
         args.threads = config.threads or 1
     if args.generate_report is None:
@@ -126,10 +126,9 @@ def _check_label_options(args: argparse.Namespace) -> None:
         except ValueError:
             raise ValueError(f"--label-date must be YYYY-MM-DD, got {args.label_date!r}") from None
     if args.registry is not None:
-        # A registry named in the settings must already exist (or be declared new): a typo or an unmounted
-        # drive should stop the run, not start a second registry. One named on the command line may be created.
-        strict = args.registry_from_settings
-        new = labels.check_location(args.registry, new_ok=args.new_registry or not strict, strict=strict,
+        # A registry must already exist, or be declared new with --new-registry: a typo or an unmounted drive
+        # should stop the run, not start a second registry whose labels restart at 001.
+        new = labels.check_location(args.registry, new_ok=args.new_registry, strict=True,
                                     need_write=bool(args.update_registry))
         if not new:
             registry = labels.load_registry(args.registry)
@@ -609,17 +608,57 @@ def command_run(args: argparse.Namespace) -> int:
         {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items() if key != "func"},
         {"engine": "hcv-cluster run"},
     )
+    if args.testing_timelines:
+        _generate_testing_timelines(args, outdir)
+    if args.cluster_reports:  # before the progress report, which saves the snapshot that "new" is measured against
+        _generate_cluster_reports(args, outdir)
     if args.generate_report:
         _generate_report(args, outdir)
     print(f"Done. Results written to: {outdir}")
     return 0
 
 
+def _generate_testing_timelines(args: argparse.Namespace, outdir: Path) -> None:
+    """Write testing_timelines.html and .pdf: a page for each cluster of when its people tested."""
+    try:
+        from . import testing_timeline
+
+        written = testing_timeline.build_testing_timelines(
+            outdir, None, None, row_ids=None if args.report_no_row_ids else args.report_row_ids, title=args.report_title,
+            logo=args.report_logo, no_logo=args.report_no_logo, min_cluster_size=args.report_min_cluster_size,
+        )
+        print(f"Testing timelines: {written}")
+        pdf = report.write_pdf(written, written.with_suffix(".pdf"))
+        print(f"Testing timelines PDF: {pdf}" if pdf else "No PDF was written (Chrome or Chromium not found; HCV_CHROME names one).")
+    except Exception as exc:  # the clustering is already saved: a report problem must not look like a failed run
+        print(f"Warning: the testing timelines could not be written ({exc}). The clustering results are complete; "
+              f"run hcv-report {outdir} --testing-timelines to try again.")
+
+
+def _generate_cluster_reports(args: argparse.Namespace, outdir: Path) -> None:
+    """Write cluster_report.html and .pdf: one confidential page for each cluster, marking what is new since the last report."""
+    try:
+        from . import cluster_report
+
+        registry = args.registry if args.registry is not None and args.registry.is_dir() else None
+        written = cluster_report.build_cluster_report(
+            outdir, None, None, row_ids=None if args.report_no_row_ids else args.report_row_ids,
+            title=args.report_title, logo=args.report_logo, no_logo=args.report_no_logo,
+            registry=registry, min_cluster_size=args.report_min_cluster_size,
+        )
+        print(f"Cluster reports: {written}")
+        pdf = report.write_pdf(written, written.with_suffix(".pdf"))
+        print(f"Cluster reports PDF: {pdf}" if pdf else "No PDF was written (Chrome or Chromium not found; HCV_CHROME names one).")
+    except Exception as exc:  # the clustering is already saved: a report problem must not look like a failed run
+        print(f"Warning: the cluster reports could not be written ({exc}). The clustering results are complete; "
+              f"run hcv-report {outdir} --all-clusters to try again.")
+
+
 def _generate_report(args: argparse.Namespace, outdir: Path) -> None:
     """Write report.html (and report.pdf where a Chrome is installed) for the run that has just finished."""
     try:
         written = report.build_report(
-            outdir, title=args.report_title or report.DEFAULT_TITLE, logo=args.report_logo, registry=args.registry,
+            outdir, title=args.report_title or report.DEFAULT_TITLE, logo=args.report_logo, no_logo=args.report_no_logo, registry=args.registry,
             save_snapshot=bool(args.registry and args.update_registry), sequencing_status=args.sequencing_status,
             network_page=args.report_network_page, network_style=args.report_network_style,
             min_cluster_size=args.report_min_cluster_size,
@@ -774,9 +813,10 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "Persistent cluster-label registry directory. Clusters of two or more sequences "
-            "keep their label (e.g. HCV-2608-001) across runs; singletons are never labelled. "
-            "Read-only unless --update-registry is given."
+            "Persistent cluster-label registry directory (default: the one in your settings). Clusters of two or more "
+            "sequences keep their label (e.g. HCV-2608-001) across runs; singletons are never labelled. The run saves "
+            "its labels to it unless --no-update-registry is given. The folder must already exist unless "
+            "--new-registry says this is the first run."
         ),
     )
     run_parser.add_argument(
@@ -784,9 +824,9 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Save this run's labels to --registry (after backing it up): name new clusters, record merges and "
-            "splits. Off for exploratory runs (different thresholds, test data). Default: on when the registry "
-            "comes from your settings file, otherwise off."
+            "Save this run's labels to the registry (after backing it up): name new clusters, record merges and "
+            "splits. On by default whenever a registry is used; --no-update-registry reads it without changing it "
+            "(a practice run, or test data)."
         ),
     )
     run_parser.add_argument(
@@ -797,7 +837,8 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     run_parser.add_argument(
         "--new-registry",
         action="store_true",
-        help="Create the registry in your settings, which does not exist yet (the first run only)",
+        help="The registry folder does not exist yet: create it (the first run only). Without this a missing or empty "
+             "folder is refused, so a mistyped path cannot start a second registry",
     )
     run_parser.add_argument(
         "--allow-registry-mismatch",
@@ -824,25 +865,23 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
             "changed since the last report saved to the registry. Default: from your settings, else off."
         ),
     )
+    report.add_page_options(run_parser, "report-", adv)  # the same options, and help, as hcv-report
     run_parser.add_argument(
-        "--report-network-page", action="store_true",
-        help="With --generate-report: add a second page that draws every cluster once, under a heatmap with a row of statistics for each",
+        "--testing-timelines", action="store_true",
+        help="After clustering, also write testing_timelines.html and .pdf: for each cluster, each person's window between "
+             "the last negative and the first positive HCV test (needs the test-date columns of the current "
+             "h2seq_metadata.py; see --report-min-cluster-size)",
     )
     run_parser.add_argument(
-        "--report-min-cluster-size", type=int, default=2, metavar="N",
-        help=adv("With --report-network-page: only draw clusters of at least N sequences (default: 2, every cluster)"),
+        "--cluster-reports", action="store_true",
+        help="After clustering, also write cluster_report.html and cluster_report.pdf: a confidential page for each cluster "
+             "(see --report-min-cluster-size, --report-row-ids). Needs no --generate-report",
     )
-    run_parser.add_argument(
-        "--report-network-style", choices=("heatmap", "panels"), default="heatmap",
-        help=adv("With --report-network-page: the heatmap page (default), or four maps coloured by location, age, sex and injecting drug use"),
-    )
-    run_parser.add_argument("--report-title", metavar="STR", default=None, help=adv("Report heading (default: the H2Seq title)"))
     run_parser.add_argument(
         "--sequencing-status", metavar="CSV", type=Path, default=None,
         help="With --generate-report: a CSV of sample_id,status (sequenced, not_attempted, pending). Samples it lists "
              "that are not in the input count as collected but not sequenced; the input FASTA decides what was sequenced.",
     )
-    run_parser.add_argument("--report-logo", metavar="FILE", type=Path, default=None, help=adv("Report logo (default: the bundled H2Seq logo)"))
     run_parser.add_argument(
         "--label-prefix",
         metavar="STR",
@@ -1164,15 +1203,52 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     refs_parser.set_defaults(func=command_refs)
 
+    # The rest only list the other entry points in --help; main() hands their arguments straight over.
+    for name, text in (
+        ("report", "Write the progress report, or the cluster reports, for a finished run (also hcv-report)"),
+        ("init", "Set the registry location and defaults, by answering a few questions (also hcv-init)"),
+        ("gui", "Start the graphical interface (also hcv-cluster-gui)"),
+        ("stage", "Run one pipeline stage, as the Nextflow workflow does (also hcv-stage)"),
+    ):
+        subparsers.add_parser(name, help=text, add_help=False)
+
     return parser
+
+
+def _report_main(argv: list[str]) -> int:
+    return report.main(argv, prog="hcv-cluster report")
+
+
+def _init_main(argv: list[str]) -> int:
+    from . import config_init
+
+    return config_init.main(argv, prog="hcv-cluster init")
+
+
+def _stage_main(argv: list[str]) -> int:
+    return stages.main(argv, prog="hcv-cluster stage")
+
+
+def _gui_main(argv: list[str]) -> int:
+    """Start the GUI: the same as hcv-cluster-gui. Extra arguments go to ``streamlit run``."""
+    script = Path(__file__).with_name("streamlit_app.py")
+    try:
+        from streamlit.web import cli as streamlit_cli
+    except ImportError:
+        print("ERROR: the GUI needs streamlit, which is in the pixi environment (pixi install).", file=sys.stderr)
+        return 1
+    sys.argv = ["streamlit", "run", str(script), *argv]
+    return int(streamlit_cli.main() or 0)
+
+
+# Subcommands that hand the rest of the command line to another entry point, which keeps working under its own name.
+_PASSTHROUGH = {"report": _report_main, "init": _init_main, "gui": _gui_main, "stage": _stage_main}
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "init":  # hcv-cluster init: the same questions as hcv-init
-        from . import config_init
-
-        return config_init.main(argv[1:])
+    if argv and argv[0] in _PASSTHROUGH:  # hcv-cluster report/init/gui/stage: the same as hcv-report, hcv-init, ...
+        return _PASSTHROUGH[argv[0]](argv[1:])
     show_advanced = "--help-advanced" in argv
 
     parser = build_parser(show_advanced=show_advanced)

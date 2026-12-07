@@ -47,7 +47,7 @@ def _registry_panel() -> dict[str, Any]:
     st.caption(
         "Remembers each cluster's name (e.g. HCV-2611-001) between runs, so a report can show what changed since the last one."
     )
-    choice: dict[str, Any] = {"path": None, "update": False, "allow_mismatch": False, "error": None}
+    choice: dict[str, Any] = {"path": None, "update": False, "allow_mismatch": False, "new": False, "error": None}
     if st.checkbox("Do not use a registry for this run", help="Cluster names (like 1a_C0001) then change every run and cannot be compared between reports."):
         return choice
     saved = str(config.registry) if config.registry else ""
@@ -80,7 +80,7 @@ def _registry_panel() -> dict[str, Any]:
             "Save even if this input holds few of the samples the registry already labels",
             help="Normally a run that contains less than half of the registry's samples is refused: it is probably the wrong data or the wrong registry.",
         )
-    choice.update(path=str(path), update=save)
+    choice.update(path=str(path), update=save, new=is_new)
     return choice
 
 
@@ -758,6 +758,8 @@ def _run_tab() -> None:
             if registry_choice["path"]:
                 argv.extend(["--registry", registry_choice["path"],
                              "--update-registry" if registry_choice["update"] else "--no-update-registry"])
+                if registry_choice["new"]:
+                    argv.append("--new-registry")
                 if registry_choice["allow_mismatch"]:
                     argv.append("--allow-registry-mismatch")
             else:

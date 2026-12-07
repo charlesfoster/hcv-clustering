@@ -649,9 +649,9 @@ def _add_iap_region_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--region-strategy", default="fixed")
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(prog: str = "hcv-stage") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hcv-stage",
+        prog=prog,
         description="Pipeline stages used by the Nextflow workflow (and by hcv-cluster run).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1037,8 +1037,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def main(argv: Sequence[str] | None = None, prog: str = "hcv-stage") -> int:
+    args = build_parser(prog).parse_args(argv)
     try:
         return args.func(args)
     except (RuntimeError, ValueError, prep.HcvPrepError) as exc:

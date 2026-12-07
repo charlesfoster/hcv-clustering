@@ -179,15 +179,6 @@ def test_pdf_needs_a_chrome_and_says_so_when_there_is_none(tmp_path: Path, monke
     assert report.write_pdf(tmp_path / "r.html", tmp_path / "r.pdf") is None
 
 
-def test_report_is_a_standalone_command(tmp_path: Path) -> None:
-    run = _run_dir(tmp_path)
-    out = tmp_path / "elsewhere" / "update.html"
-    assert report.main([str(run), "--out", str(out), "--report-date", "2026-11-02"]) == 0
-    assert "2 November 2026" in out.read_text()
-    with pytest.raises(SystemExit):  # a bad date is refused rather than written
-        report.main([str(run), "--report-date", "soon"])
-
-
 def test_cluster_map_layout_does_not_depend_on_the_python_process() -> None:
     code = (
         "from hcv_cluster import viz\n"

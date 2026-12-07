@@ -44,6 +44,11 @@ COL_IDU_2Y = "Have you injected in the last 2 years?"
 COL_IDU_6M = "Have you injected in the last 6 months?"
 COL_IDU_1M = "Have you injected in the last month?"
 COL_REASON = "Reason for the HCV test"
+COL_SPECIMEN = "Date of specimen collection (specimen used for sequencing):"
+COL_POSITIVE = "Date of positive HCV test this time:"
+COL_LAST_NEGATIVE = "Date of last negative HCV test (or date of documented treatment completion)"
+COL_TEST_TYPE = "Type of HCV test(s) conducted:"  # repeated: the first is this time's test, then one in each previous-test block
+PREVIOUS_TEST_DATE = "Date of previous HCV test"
 # The short names used in the cluster report's "How diagnosed" table. A new REDCap option is kept as written (with a warning).
 REASON_LABELS = {
     "risk factor triggered screening": "Risk factors",
@@ -62,10 +67,14 @@ REQUIRED_COLUMNS = (COL_FIRST, COL_LAST, COL_DOB, COL_SEX, COL_INTERVIEW)
 OUTPUT_FIELDS = (
     "sample_id",
     "sample_collection_date",
+    "sample_collection_date_source",
     "location",
     "test_centre",
     "moved_6m",
     "previous_centre",
+    "positive_test_date",
+    "last_negative_date",
+    "previous_tests",
     "two_by_two",
     "DOB",
     "sex",
@@ -78,6 +87,10 @@ OUTPUT_FIELDS = (
     DUPLICATE_FIELD,
     DUPLICATES_LIST_FIELD,
 )
+
+# Columns a file made by an older version of this script (or the residual sheet) may lack: they are left blank.
+OPTIONAL_FIELDS = ("how_diagnosed", "previous_centre", "sample_collection_date_source", "positive_test_date",
+                   "last_negative_date", "previous_tests")
 
 DATE_FORMATS = (
     "%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%y",
@@ -258,7 +271,54 @@ def latest_previous_centre(row: list[str], blocks: list[tuple[int, int, int]], c
     return best
 
 
-def convert_row(get, notes: list[str], previous=lambda current: "") -> dict[str, str]:
+def optional_date(get, column: str, notes: list[str]) -> date | None:
+    """A date that may be blank; one that cannot be read is ignored, with a note."""
+    try:
+        return parse_date(get(column), column)
+    except RowProblem as exc:
+        notes.append(f"{exc}; ignored")
+        return None
+
+
+def previous_test_blocks(header: list[str]) -> list[tuple[int, int, int]]:
+    """Column positions (date, type, result) of each previous-test block: the type and the result follow the date."""
+    return [
+        (position, position + 1, position + 2)
+        for position, name in enumerate(header)
+        if name == PREVIOUS_TEST_DATE and header[position + 1:position + 3] == [COL_TEST_TYPE, "HCV test result"]
+    ]
+
+
+def previous_tests(row: list[str], blocks: list[tuple[int, int, int]], notes: list[str]) -> str:
+    """The earlier HCV tests as ``date|result|type;...`` (dates yyyy-mm-dd, oldest first); a test with no usable date is left out."""
+    found: list[tuple[date, str, str]] = []
+    for date_at, type_at, result_at in blocks:
+        cells = [row[position].strip() if position < len(row) else "" for position in (date_at, type_at, result_at)]
+        if not any(cells):
+            continue
+        try:
+            when = parse_date(cells[0], PREVIOUS_TEST_DATE)
+        except RowProblem as exc:
+            notes.append(f"a previous test was left out: {exc}")
+            continue
+        if when is None:
+            notes.append("a previous test has no date and was left out")
+            continue
+        found.append((when, cells[2], cells[1]))
+    return ";".join(f"{when.isoformat()}|{result}|{kind}" for when, result, kind in sorted(found))
+
+
+def iso_date(value: str, column: str, notes: list[str]) -> str:
+    """A date as yyyy-mm-dd, blank if it is empty or cannot be read (with a note)."""
+    try:
+        parsed = parse_date(value, column)
+    except RowProblem as exc:
+        notes.append(f"{exc}; left blank")
+        return ""
+    return parsed.isoformat() if parsed else ""
+
+
+def convert_row(get, notes: list[str], previous=lambda current: "", tests=lambda notes: "") -> dict[str, str]:
     first, last = initials(get(COL_FIRST)), initials(get(COL_LAST))
     dob = parse_date(get(COL_DOB), COL_DOB) or parse_date(get(COL_DOB_FALLBACK), COL_DOB_FALLBACK)
     interview = parse_date(get(COL_INTERVIEW), COL_INTERVIEW)
@@ -284,14 +344,20 @@ def convert_row(get, notes: list[str], previous=lambda current: "") -> dict[str,
         raise RowProblem("interview date is before date of birth")
 
     age = age_at(dob, interview)
+    specimen = optional_date(get, COL_SPECIMEN, notes)
     moved = soft(lambda: yes_no_label(parse_yes_no(get(COL_MOVED), COL_MOVED)), notes)
     return {
         "sample_id": f"{first}{last}{compact_date(dob)}{sex[0]}{compact_date(interview)}",
-        "sample_collection_date": long_date(interview),
+        # The specimen's own date where REDCap has it, else the interview date. The sample ID always uses the interview date.
+        "sample_collection_date": long_date(specimen or interview),
+        "sample_collection_date_source": "specimen" if specimen else "interview",
         "location": get(COL_CENTRE).strip() or UNKNOWN_LABEL,
         "test_centre": get(COL_TEST_CENTRE).strip() or UNKNOWN_LABEL,
         "moved_6m": moved,
         "previous_centre": previous(get(COL_CENTRE)) if moved == "Yes" else "",  # blank unless the participant moved
+        "positive_test_date": iso_date(get(COL_POSITIVE), COL_POSITIVE, notes),
+        "last_negative_date": iso_date(get(COL_LAST_NEGATIVE), COL_LAST_NEGATIVE, notes),
+        "previous_tests": tests(notes),
         "two_by_two": first + last,
         "DOB": long_date(dob),
         "sex": sex[1],
@@ -318,13 +384,15 @@ def read_export(input_path: Path, encoding: str) -> tuple[list[dict[str, str]], 
         for position, name in enumerate(header):
             index.setdefault(name, position)
         blocks = previous_blocks(header)
+        test_blocks = previous_test_blocks(header)
         absent = [name for name in REQUIRED_COLUMNS if name not in index]
         if absent:
             raise SystemExit("error: required column(s) not found: " + "; ".join(absent))
         optional_absent = [
             name
             for name in (COL_CENTRE, COL_TEST_CENTRE, COL_MOVED, COL_ABORIGINAL, COL_TSI, COL_NEITHER,
-                         COL_INDIG_UNKNOWN, COL_IDU_EVER, COL_IDU_2Y, COL_IDU_6M, COL_IDU_1M, COL_REASON)
+                         COL_INDIG_UNKNOWN, COL_IDU_EVER, COL_IDU_2Y, COL_IDU_6M, COL_IDU_1M, COL_REASON,
+                         COL_SPECIMEN, COL_POSITIVE, COL_LAST_NEGATIVE)
             if name not in index
         ]
         for name in optional_absent:
@@ -348,7 +416,8 @@ def read_export(input_path: Path, encoding: str) -> tuple[list[dict[str, str]], 
                 label += f" ({study_id})"
             notes: list[str] = []
             try:
-                record = convert_row(get, notes, previous=lambda current, row=row: latest_previous_centre(row, blocks, current))
+                record = convert_row(get, notes, previous=lambda current, row=row: latest_previous_centre(row, blocks, current),
+                                     tests=lambda notes, row=row: previous_tests(row, test_blocks, notes))
             except RowProblem as exc:
                 warnings.append(f"{label}: skipped: {exc}")
                 skipped += 1
@@ -358,6 +427,10 @@ def read_export(input_path: Path, encoding: str) -> tuple[list[dict[str, str]], 
             rows_by_id.setdefault(record["sample_id"], []).append((row_number, label, identifier))
             converted.append((record, row_number))
 
+    fallback = sum(1 for record, _ in converted if record["sample_collection_date_source"] == "interview")
+    if fallback:
+        warnings.append(f"{fallback} of {len(converted)} row(s) have no specimen collection date, so their sample_collection_date "
+                        "is the interview date (sample_collection_date_source says which)")
     for sample_id, entries in rows_by_id.items():
         if len(entries) > 1:
             warnings.append(
@@ -377,7 +450,7 @@ def read_formatted(input_path: Path, encoding: str) -> list[dict[str, str]]:
     with input_path.open("r", encoding=encoding, newline="") as handle:
         reader = csv.DictReader(handle)
         fields = [name.strip() for name in reader.fieldnames or ()]
-        missing = [name for name in OUTPUT_FIELDS if name not in fields and name not in ("how_diagnosed", "previous_centre")]  # older files lack them
+        missing = [name for name in OUTPUT_FIELDS if name not in fields and name not in OPTIONAL_FIELDS]  # older files lack them
         if missing:
             raise SystemExit(
                 f"error: {input_path} is missing column(s): {', '.join(missing)}. "

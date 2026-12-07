@@ -4,13 +4,26 @@ All notable changes to hcv-cluster. The format follows [Keep a Changelog](https:
 see [docs/RELEASING.md](docs/RELEASING.md) for what each kind of version bump means. Anything that can
 change which sequences cluster together for the same input is called out as **results-affecting**.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-07
+
+### Changed
+- **Results-affecting for the IAP model (and the report's dates), for samples whose REDCap row has one:** `h2seq_metadata.py` now takes `sample_collection_date` from REDCap's "Date of specimen collection (specimen used for sequencing)" and falls back to the interview date where that is blank (it warns how many rows fall back). The sample ID still uses the interview date, so IDs do not change. For the current export 9 of 161 rows have a specimen date, and in 2 of them it differs from the interview date.
+- **`hcv-cluster run --registry DIR` now behaves like a registry in the settings:** it saves the run's labels by default (`--no-update-registry` reads the registry without changing it), and a folder that does not exist yet, or is empty, is refused unless `--new-registry` says this is the first run, so a mistyped path cannot start a second registry. Before, `--registry DIR` saved only with `--update-registry` and created a missing folder without asking. The GUI, which already worked this way, now passes `--new-registry` when you tick the first-run box. Help text for `--registry` in `run` and `hcv-report` says which is which.
 
 ### Added
+- **Testing timelines** (`hcv-cluster report RUN_DIR --testing-timelines`, `hcv-cluster run --testing-timelines`): a confidential page for each cluster with a row per person on a calendar axis, showing the window between their last negative and first positive HCV test (a documented treatment completion counts as a negative), their earlier negative and positive tests, and the sequenced sample. `testing_timelines.html`/`.pdf`.
+- **`h2seq_metadata.py` writes test dates:** `positive_test_date`, `last_negative_date` and `previous_tests` (`date|result|test type;...`) from the REDCap export, and `sample_collection_date_source` (`specimen` or `interview`). Residual sheets without them still work.
 - **`--exclude-samples FILE_OR_IDS`** (`hcv-cluster run`; `hcv-stage resolve-ids --exclude-samples`): leave samples out of a run, given as a file of IDs or as comma-separated IDs. They are audited as excluded on request (`sample_audit.csv`, new `excluded_samples.csv`), left out of the metadata tables, and not counted in the report, which says how many were left out. A registry is marked as being for full-set or exclusion runs (`hcv-stage label --sample-exclusion`) and refuses the other kind, so a registry for the full set is never shrunk by an exclusion run. Registries made before this are unaffected.
 - **`--label-prefix` is now a main option** (it was an advanced one, `hcv-cluster run --label-prefix`, and is in the GUI under "Leave samples out, or use a different label prefix", beside an upload for `--exclude-samples`). Its value is checked (letters, digits, underscores; labels read `PREFIX-YYMM-NNN`), and a registry now keeps the prefix its labels already have: a run with another is refused, so two label schemes, such as a full set and a run with `--exclude-samples`, stay apart in two registries.
 - **Run the commands from any folder** (`bin/install-commands`, `bin/hcv-cluster`): links `hcv-cluster`, `hcv-report`, `hcv-init`, `hcv-cluster-gui` and `hcv-stage` onto your `PATH` with the environment managed by pixi; updating is `git pull`.
 - `hcv-cluster --version` and `hcv-report --version`.
+- **One command, `hcv-cluster`, with subcommands** `run`, `report`, `init`, `gui`, `refs` and `stage`; `hcv-report`, `hcv-init`, `hcv-cluster-gui` and `hcv-stage` are the same and keep working.
+- **`hcv-cluster run --cluster-reports`** writes the cluster reports (`cluster_report.html`/`.pdf`) at the end of a run, marking the sequences new since the last saved report. It needs no `--generate-report`.
+- **Report options are defined once** for `hcv-report` and `hcv-cluster run`. `run` gains `--report-no-logo`, `--report-row-ids` and `--report-no-row-ids`.
+- **[docs/CLI_STABILITY.md](docs/CLI_STABILITY.md)**: what stays the same between versions (command and option names, output file and column names, exit codes) and how a rename is handled (listed in the changelog; the old name keeps working with a warning where practical).
+
+### Fixed
+- A page shrunk to fit one sheet (the cluster reports and the report's pages) could still push its footer onto a second sheet when it was shrunk by a modest amount (a cluster of about 40 sequences), because the printed layout is slightly taller than the screen's. The target height now has a 3% margin.
 
 ## [0.3.0] - 2026-12-02
 

@@ -46,6 +46,10 @@ pixi install
 
 Every command below is run from inside the `hcv-clustering` directory, as `pixi run <command>`.
 
+### The commands
+
+`hcv-cluster` is one command with subcommands: `run`, `report`, `init`, `gui`, `refs` and `stage`. The older names (`hcv-report`, `hcv-init`, `hcv-cluster-gui`, `hcv-stage`) do the same and keep working. The report options are shared between `run` (with a `report-` prefix) and `report`, so the progress report, its optional network page and the per-cluster reports can be written at the end of a run (`--generate-report --report-network-page --cluster-reports`) or later (`hcv-cluster report RUN_DIR --network-page`, `hcv-cluster report RUN_DIR --all-clusters`). [docs/CLI_STABILITY.md](docs/CLI_STABILITY.md) says what stays the same between versions and how renames are handled.
+
 ### Optional: run it from any folder
 
 To use `hcv-cluster`, `hcv-report`, `hcv-init`, `hcv-cluster-gui` and `hcv-stage` from anywhere, without `cd` or `pixi run`, put them on your `PATH` once:
@@ -188,7 +192,7 @@ Cluster tables carry `base_sample_id` (the original ID) and `mixed_infection` (`
 `--exclude-samples` leaves samples out of a run, for example the residual samples in a lab's collection, or samples from another study:
 
 ```bash
-hcv-cluster run -i all.fasta --metadata meta.csv --registry ~/registries/no_residuals --new-registry --update-registry \
+hcv-cluster run -i all.fasta --metadata meta.csv --registry ~/registries/no_residuals --new-registry --label-prefix HCVX \
   --exclude-samples exclude.txt            # or: --exclude-samples H001,H002,H003
 ```
 
@@ -317,6 +321,8 @@ The two time charts show the whole study, up to the last 36 months; older sequen
 **Since the last report.** The funnel shows the sequences added, the largest clusters show their change (`+2`, or NEW), new sequences are circled on the map and timelines, and the headline figures count new and grown clusters; clusters are matched by persistent label. The comparison is with the last report saved to the registry: `hcv-report RUN_DIR --registry DIR --save-snapshot` (or any run that saves its labels with `--generate-report`) stores what the report showed in the registry's `last_report.json`, and the next report with `--registry` compares with it, so no old output folder has to be kept or remembered. `--since PREV_RUN_DIR` compares with a particular earlier run folder instead.
 
 The report reads the metadata the run itself used, through the `metadata.surviving_samples.csv` the run writes, so it needs no separate metadata argument and always matches the clustering. It shows counts only, with no sample identifiers. The heading and logo are the H2Seq ones, bundled with the package; `--title`, `--logo FILE` and `--no-logo` change them, `--report-date` sets the date on the page (default: today), `--out` writes it elsewhere and `--pdf` also writes a PDF (it needs Chrome or Chromium, found automatically or named in `HCV_CHROME`). Sections whose data are missing (no metadata, dates, locations or registry) are left out.
+
+**Testing timelines.** `hcv-cluster report RUN_DIR --testing-timelines` (or `hcv-cluster run --testing-timelines`; `--cluster LABEL` for chosen clusters, `--min-cluster-size N`, `--row-ids`, `--pdf` as for the cluster reports) writes `RUN_DIR/testing_timelines.html`, a confidential page for each cluster showing when each person tested. One row per person, in the cluster report's order and with its anonymous labels, on one calendar axis: a **window** bar from the person's last negative test (or the documented treatment completion, counted as a negative) to the sequenced sample, with its length in days at the right (no earlier negative means no bar and no number), which bounds when the infection can have been acquired; a white open circle for every negative test; a light grey circle for each earlier infection (a positive test followed by a negative one); and a red circle for the sample. Positive tests after the last negative are not drawn. It needs the `positive_test_date`, `last_negative_date` and `previous_tests` (`date|result|test type;...`, oldest first) columns that the current `h2seq_metadata.py` writes from the REDCap export; people without them (residual samples) get a row with no window. The window is a bound, not an estimate of the date of infection.
 
 ### GUI
 
@@ -484,7 +490,7 @@ Cluster IDs in `clusters.csv` are genotype-qualified (e.g. `1a_C0001`, `3a_C0001
 Run-local IDs such as `1a_C0001` are renumbered whenever samples are added. For labels that survive between runs (and can anchor reports), point every run at a registry directory:
 
 ```bash
-pixi run hcv-cluster run -i samples.fasta -o results --registry label_registry --update-registry
+pixi run hcv-cluster run -i samples.fasta -o results --registry label_registry --new-registry   # --new-registry on the first run only
 ```
 
 Network plots and the GUI name clusters by their persistent label (singletons and `UNASSIGNED` clusters keep their run-local ID).
@@ -499,14 +505,14 @@ generate_report = true                      # the GUI's "Generate the report" bo
 threads = 12                                # MAFFT threads
 ```
 
-With a registry in the settings, `hcv-cluster run` uses it and saves to it by default (`--no-update-registry` for an exploratory run, `--no-registry` to ignore it). The GUI reads the same file: its run tab shows the registry location, a tick box to save this run's labels (untick it for a test, so the registry is read but not changed) and one to run without a registry, and it cannot start a run until the location is right; "Save this as my default registry location" writes the settings file. The registry location is never guessed:
+With a registry in the settings (or `--registry DIR`), `hcv-cluster run` uses it and saves to it by default (`--no-update-registry` for an exploratory run, `--no-registry` to ignore it). The GUI reads the same file: its run tab shows the registry location, a tick box to save this run's labels (untick it for a test, so the registry is read but not changed) and one to run without a registry, and it cannot start a run until the location is right; "Save this as my default registry location" writes the settings file. The registry location is never guessed:
 
 - a missing or empty folder is an error unless the run says it is the first (`--new-registry`, or the tick box in the GUI), so a mistyped path or an unmounted drive cannot quietly start a second registry whose labels restart at 001;
 - a folder that holds other files, or whose registry files are missing or damaged, is refused, and registry files are never written among other files;
 - a run that contains fewer than half of the samples the registry already labels is refused when it would save (`--allow-registry-mismatch` overrides), because it is probably the wrong data or the wrong registry; an unsaved run only warns;
 - every save first copies the registry to `backups/<run id>/` inside it (the newest 20 are kept), so a bad run can be undone by copying the files back.
 
-Without `--update-registry` the registry is only read: known clusters show their saved label, and clusters that would be newly named show `UNASSIGNED`. Use that for exploratory runs; only commit runs you want reports to be based on.
+With `--no-update-registry` the registry is only read: known clusters show their saved label, and clusters that would be newly named show `UNASSIGNED`. Use that for exploratory runs; only commit runs you want reports to be based on.
 
 Labels look like `HCV-2608-001`: the prefix (`--label-prefix`), the **year and month the label was created** (YYMM — *not* when the outbreak began or samples were collected), and a counter within that month. Rules:
 
@@ -525,7 +531,7 @@ Registry files (plain CSV, which diff well; but see below): `labels.csv`, `membe
 
 | Stage | Fails when |
 |---|---|
-| `input` | exact repeat of an earlier record with the same FASTA ID (the first copy is analysed) |
+| `input` | exact repeat of an earlier record with the same FASTA ID (the first copy is analysed), or a sample listed in `--exclude-samples` |
 | `genotyping` | no panel alignment, or callable query coverage / identity below `--min-query-coverage` / `--min-identity` |
 | `subtype` | subtype excluded by `--genotype`, or no reference genome configured for it |
 | `genotype_validation` | the k-mer check finds the sequence closer to a different subtype than the one assigned (only that sample is excluded; a mismatching `genotype=` header tag is still a hard error) |

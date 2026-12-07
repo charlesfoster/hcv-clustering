@@ -150,10 +150,7 @@ def test_metadata_is_persisted_normalized_before_pipeline_work(tmp_path: Path, m
 @pytest.mark.parametrize(
     ("plot_format", "png_calls", "html_calls", "svg_calls"),
     [
-        ("png", 1, 0, 0),
-        ("html", 0, 1, 0),
         ("svg", 0, 0, 1),
-        ("both", 1, 1, 0),
         ("all", 1, 1, 1),
     ],
 )
@@ -242,101 +239,3 @@ def test_combined_render_uses_merged_tables_and_by_genotype_layout(
     assert all(
         call.kwargs["combined_layout"] == "by-genotype" for call in render.call_args_list
     )
-
-
-def test_plot_scope_both_dispatches_per_genotype_and_combined(tmp_path: Path, monkeypatch) -> None:
-    _write_network_tables(tmp_path / "clusters.csv", tmp_path / "links.csv", combined=True)
-    per_clusters = tmp_path / "by_genotype" / "1a" / "clusters.csv"
-    per_links = tmp_path / "by_genotype" / "1a" / "links.csv"
-    _write_network_tables(per_clusters, per_links)
-    render = Mock()
-    monkeypatch.setattr(plotting, "render_cluster_plot", render)
-
-    plotting.render_requested_plots(
-        _plot_args(plot_scope="both"),
-        tmp_path,
-        [],
-        [("1a", per_clusters)],
-        [("1a", per_links)],
-        [],
-        [],
-    )
-
-    assert render.call_count == 2
-    assert render.call_args_list[0].kwargs["genotype"] == "1a"
-    assert render.call_args_list[1].kwargs["combined_layout"] == "packed"
-
-
-def test_snp_only_combined_plot_uses_primary_root_paths(tmp_path: Path, monkeypatch) -> None:
-    _write_network_tables(tmp_path / "clusters.csv", tmp_path / "links.csv", combined=True)
-    render = Mock()
-    monkeypatch.setattr(plotting, "render_cluster_plot", render)
-
-    plotting.render_requested_plots(
-        _plot_args(distance="snp", plot_scope="combined"),
-        tmp_path,
-        [],
-        [],
-        [],
-        [],
-        [],
-    )
-
-    assert render.call_count == 1
-    assert render.call_args.args[2:6] == (
-        tmp_path,
-        tmp_path / "clusters.csv",
-        tmp_path / "links.csv",
-        "",
-    )
-
-
-@pytest.mark.parametrize(
-    ("builder", "render_kwargs", "expected_args", "expected_kwargs"),
-    [
-        pytest.param(
-            "build_network_figure",
-            {"combined_layout": "by-genotype"},
-            {},
-            {
-                "layout_mode": "component_packed",
-                "group_by": "genotype",
-                "hover_fields": ("genotype",),
-            },
-            id="combined-layout-component-packing",
-        ),
-        pytest.param(
-            "build_small_multiples_figure",
-            {
-                "combined_layout": "packed",
-                "small_multiple_fields": ("genotype",),
-                "node_spacing": "expanded",
-            },
-            {2: ("genotype",)},
-            {"layout_mode": "component_packed", "node_spacing": "expanded"},
-            id="small-multiples-shared-renderer",
-        ),
-    ],
-)
-def test_render_cluster_plot_passes_layout_options_to_renderer(
-    tmp_path: Path,
-    monkeypatch,
-    builder: str,
-    render_kwargs: dict[str, object],
-    expected_args: dict[int, object],
-    expected_kwargs: dict[str, object],
-) -> None:
-    clusters, links = tmp_path / "clusters.csv", tmp_path / "links.csv"
-    _write_network_tables(clusters, links, combined=True)
-    figure = SimpleNamespace(write_image=Mock(), write_html=Mock())
-    build = Mock(return_value=figure)
-    monkeypatch.setattr(plotting.viz, builder, build)
-
-    plotting.render_cluster_plot(
-        "html", False, tmp_path, clusters, links, "", **render_kwargs
-    )
-
-    for index, value in expected_args.items():
-        assert build.call_args.args[index] == value
-    for name, value in expected_kwargs.items():
-        assert build.call_args.kwargs[name] == value

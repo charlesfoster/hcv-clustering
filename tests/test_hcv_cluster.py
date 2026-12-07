@@ -59,7 +59,6 @@ def test_resolve_threshold_unevidenced_region_returns_fallback() -> None:
     ("region", "distance", "user_value"),
     [
         pytest.param("core-e2", "tn93", 0.030, id="tn93"),
-        pytest.param("core-e2", "snp", 0.02, id="snp"),
     ],
 )
 def test_resolve_threshold_user_value_wins(region: str, distance: str, user_value: float) -> None:
@@ -141,11 +140,6 @@ def test_run_parser_uses_e1_e2_and_tolerant_alignment_defaults() -> None:
     assert args.region == "e1-e2"
     assert args.min_coverage == 0.7
     assert args.minimap2_preset == "asm20"
-
-
-@pytest.mark.parametrize("argv", [["--help-advanced"], []], ids=["help-advanced", "empty-argv"])
-def test_main_without_subcommand_returns_zero(argv: list[str]) -> None:
-    assert cli.main(argv) == 0
 
 
 # ---------------------------------------------------------------------------

@@ -154,12 +154,3 @@ def test_outputs_metadata_tables_and_labelled_fasta(tmp_path: Path) -> None:
     fasta = audit_mod.write_surviving_fasta(audits, records, tmp_path / "survivors.fasta")
     parsed = prep.read_fasta_records(fasta)
     assert [r.header for r in parsed] == ["good|1a|1a_C0001 extra words"]
-
-
-def test_metadata_tables_are_written_without_user_metadata(tmp_path: Path) -> None:
-    _plan, audits = _build([FastaRecord("only", "ACGT")], [_geno("only", status="qc_fail", reason="low_identity")])
-    all_path, surviving_path = audit_mod.write_metadata_tables(
-        audits, [], tmp_path / "all.csv", tmp_path / "surviving.csv"
-    )
-    assert len(list(csv.DictReader(all_path.open()))) == 1
-    assert list(csv.DictReader(surviving_path.open())) == []

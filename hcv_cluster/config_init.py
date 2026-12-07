@@ -112,8 +112,8 @@ def _registry(current: Path | None, given: Path | None, ask: bool) -> Path | Non
         return chosen
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="hcv-init", description="Write the hcv-cluster settings file by answering a few questions.")
+def main(argv: Sequence[str] | None = None, prog: str = "hcv-init") -> int:
+    p = argparse.ArgumentParser(prog=prog, description="Write the hcv-cluster settings file by answering a few questions.")
     p.add_argument("--config", type=Path, default=None, help=f"Settings file to write (default: {settings.config_path()})")
     p.add_argument("--registry", type=Path, default=None, help="Registry folder (not asked if given)")
     p.add_argument("--generate-report", action=argparse.BooleanOptionalAction, default=None,

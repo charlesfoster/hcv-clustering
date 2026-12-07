@@ -56,7 +56,7 @@ def test_cli_and_workflow_agree(tmp_path: Path) -> None:
     cli_out, nf_out = tmp_path / "cli", tmp_path / "nf"
     subprocess.run(
         [sys.executable, "-m", "hcv_cluster", "run", "-i", str(FIXTURE), "-o", str(cli_out),
-         "--registry", str(tmp_path / "reg_cli"), "--update-registry",
+         "--registry", str(tmp_path / "reg_cli"), "--new-registry",
          "--metadata", str(metadata), "--patient-column", "patient_index", "--sample-column", "sample_index", "--iap-model", "--iap-min-index", "0.2", *shared],
         check=True, capture_output=True, cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)},
     )

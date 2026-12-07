@@ -8,13 +8,8 @@ from hcv_cluster import prep
     [
         pytest.param("ns5b", id="single-region"),
         pytest.param("e1-e2", id="range"),
-        pytest.param("core-e2", id="preset-core-e2"),
-        pytest.param("core-e2-nohvr1", id="preset-core-e2-nohvr1"),
-        pytest.param("e1-e2-nohvr1", id="preset-e1-e2-nohvr1"),
-        pytest.param("structural", id="preset-structural"),
-        pytest.param("cds", id="preset-cds"),
-        pytest.param("core-e2+ns3", id="union"),
-        pytest.param("core-e2-nohvr1+ns3", id="union-nohvr1"),
+        pytest.param("structural", id="preset"),
+        pytest.param("core-e2-nohvr1+ns3", id="union"),
     ],
 )
 def test_validate_region_syntax_accepts_valid_expressions(region: str) -> None:

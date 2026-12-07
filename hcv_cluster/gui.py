@@ -18,7 +18,7 @@ from typing import Any
 
 import streamlit as st
 
-from . import cli, genotyping, iap, labels, metadata, prep, report, settings, viz
+from . import cli, genotyping, iap, labels, metadata, prep, report, settings, variants, viz
 
 
 REGION_PRESETS_UI = (
@@ -47,7 +47,7 @@ def _registry_panel() -> dict[str, Any]:
     st.caption(
         "Remembers each cluster's name (e.g. HCV-2611-001) between runs, so a report can show what changed since the last one."
     )
-    choice: dict[str, Any] = {"path": None, "update": False, "allow_mismatch": False, "error": None}
+    choice: dict[str, Any] = {"path": None, "update": False, "allow_mismatch": False, "new": False, "error": None}
     if st.checkbox("Do not use a registry for this run", help="Cluster names (like 1a_C0001) then change every run and cannot be compared between reports."):
         return choice
     saved = str(config.registry) if config.registry else ""
@@ -80,8 +80,46 @@ def _registry_panel() -> dict[str, Any]:
             "Save even if this input holds few of the samples the registry already labels",
             help="Normally a run that contains less than half of the registry's samples is refused: it is probably the wrong data or the wrong registry.",
         )
-    choice.update(path=str(path), update=save)
+    choice.update(path=str(path), update=save, new=is_new)
     return choice
+
+
+def _scheme_panel(has_registry: bool) -> tuple[Any, str, str | None]:
+    """Optional list of samples to leave out, and the prefix of this run's cluster labels."""
+    upload, error = None, None
+    prefix = labels.DEFAULT_PREFIX
+    with st.expander("Leave samples out, or use a different label prefix (optional)"):
+        st.caption(
+            "A run that leaves samples out has clusters of its own, so give it its own registry (above) and a label "
+            "prefix of its own. A registry keeps the prefix it was started with."
+        )
+        upload = st.file_uploader(
+            "Samples to leave out (a text file with one sample ID per line, or a CSV with a sample_id column)",
+            type=["txt", "csv", "tsv"],
+            help="They are listed as excluded in sample_audit.csv, and are not clustered or counted in the report.",
+        )
+        if upload is not None:
+            try:
+                with tempfile.TemporaryDirectory() as scratch:
+                    probe = Path(scratch) / "exclude.txt"
+                    probe.write_bytes(upload.getvalue())
+                    st.success(f"{len(variants.read_sample_list(str(probe)))} sample(s) will be left out.")
+            except (ValueError, UnicodeDecodeError) as exc:
+                error = str(exc)
+                st.error(f"Cannot read the list of samples to leave out: {error}")
+        prefix = st.text_input(
+            "Cluster label prefix",
+            value=labels.DEFAULT_PREFIX,
+            help="New cluster labels read PREFIX-YYMM-NNN. Letters, digits and underscores.",
+        ).strip()
+        if not labels.PREFIX_PATTERN.fullmatch(prefix):
+            error = "The label prefix must start with a letter and use only letters, digits and underscores (at most 16 characters)."
+            st.error(error)
+        elif upload is not None and prefix == labels.DEFAULT_PREFIX:
+            st.warning("Consider a prefix other than HCV, so these labels are not mistaken for the full set's.")
+        if upload is not None and not has_registry:
+            st.caption("Without a registry, cluster names are run-local, so the prefix does not matter.")
+    return upload, prefix, error
 
 
 def _report_downloads(outdir: Path) -> None:
@@ -399,6 +437,7 @@ def _run_tab() -> None:
 
     registry_choice = _registry_panel()
     previous_run = labels.last_run_outdir(Path(registry_choice["path"])) if registry_choice["path"] else None
+    exclude_upload, label_prefix, scheme_error = _scheme_panel(bool(registry_choice["path"]))
     reuse_alignments = st.checkbox(
         "Reuse alignments from a previous run",
         help=(
@@ -673,6 +712,7 @@ def _run_tab() -> None:
         or iap_error is not None
         or reuse_error is not None
         or status_error is not None
+        or scheme_error is not None
         or registry_choice["error"] is not None,
     )
 
@@ -718,10 +758,18 @@ def _run_tab() -> None:
             if registry_choice["path"]:
                 argv.extend(["--registry", registry_choice["path"],
                              "--update-registry" if registry_choice["update"] else "--no-update-registry"])
+                if registry_choice["new"]:
+                    argv.append("--new-registry")
                 if registry_choice["allow_mismatch"]:
                     argv.append("--allow-registry-mismatch")
             else:
                 argv.append("--no-registry")  # the user chose none: ignore any registry in the settings file
+            if label_prefix != labels.DEFAULT_PREFIX:
+                argv.extend(["--label-prefix", label_prefix])
+            if exclude_upload is not None:
+                exclude_path = outdir / "input_exclude_samples.txt"
+                exclude_path.write_bytes(exclude_upload.getvalue())
+                argv.extend(["--exclude-samples", str(exclude_path)])
             argv.append("--generate-report" if write_report else "--no-generate-report")
             if write_report and network_page:
                 argv.extend(["--report-network-page", "--report-min-cluster-size", str(int(min_cluster_size))])

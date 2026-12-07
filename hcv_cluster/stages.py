@@ -52,19 +52,36 @@ def parse_labelled_paths(values: Sequence[str] | None) -> dict[str, Path]:
 
 
 def resolve_ids(
-    input_path: Path, out_fasta: Path | None, out_variants: Path | None
+    input_path: Path, out_fasta: Path | None, out_variants: Path | None, excluded: Sequence[str] = ()
 ) -> tuple[list[prep.FastaRecord], variants.VariantPlan]:
-    """Drop exact repeats and rename distinct same-ID sequences (mixed infections)."""
+    """Drop the samples to exclude and exact repeats, and rename distinct same-ID sequences (mixed infections)."""
     input_records, tagged = variants.strip_header_tags(variants.read_input_records(input_path))
     if tagged:
         shown = ", ".join(f"{old} -> {new}" for old, new in tagged[:5]) + (" ..." if len(tagged) > 5 else "")
         print(f"NOTE: {len(tagged)} FASTA ID(s) carried a subtype or repeat tag (_1a, _TR2), which was dropped: {shown}")
-    plan = variants.resolve_duplicate_ids(input_records)
+    plan = variants.resolve_duplicate_ids(input_records, excluded)
+    if excluded:
+        report_exclusions(plan, excluded)
     if out_fasta is not None:
         prep.write_fasta_records(plan.records, out_fasta)
     if out_variants is not None:
         variants.write_variants_csv(plan, out_variants)
     return input_records, plan
+
+
+def report_exclusions(plan: variants.VariantPlan, excluded: Sequence[str]) -> None:
+    """Say what ``--exclude-samples`` removed, and refuse a list that matches nothing (a wrong list or a wrong input)."""
+    found = {variant.sample_id for variant in plan.excluded_samples()}
+    if not found:
+        raise ValueError(
+            f"--exclude-samples lists {len(excluded)} sample(s), but none of them is in the input FASTA: "
+            "is it the right list for this input (IDs spelled as in the FASTA headers)?"
+        )
+    print(f"NOTE: {len(found)} sample(s) ({len(plan.excluded_samples())} record(s)) left out as listed in --exclude-samples.")
+    missing = [sample for sample in excluded if sample not in found]
+    if missing:
+        shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+        print(f"NOTE: {len(missing)} listed sample(s) are not in the input, so there is nothing to exclude: {shown}")
 
 
 # --- plan-genotypes ---------------------------------------------------------------------
@@ -393,14 +410,22 @@ def label_definition(
     min_overlap: int | None = None,
     extra_tn93_args: str = "",
     snp_count_threshold: int | None = None,
+    sample_exclusion: bool = False,
 ) -> dict[str, object]:
-    """What a persistent label is valid for: changing any of this changes who clusters."""
+    """What a persistent label is valid for: changing any of this changes who clusters.
+
+    ``sample_exclusion`` marks a registry for runs that leave samples out (``--exclude-samples``). Only the fact is pinned,
+    not the list, which may grow; it keeps such runs apart from a registry for the full set, where the left-out samples
+    would look like samples that disappeared.
+    """
     definition: dict[str, object] = {
         "metric": metric,
         "region": methods.canonical_threshold_region(region),
         "threshold": methods.resolve_threshold(region, threshold, distance=metric),
         "region_strategy": region_strategy,
     }
+    if sample_exclusion:
+        definition["sample_exclusion"] = True
     if metric == "snp" and snp_count_threshold is not None:
         definition["snp_count_threshold"] = snp_count_threshold
     if metric == "tn93":
@@ -589,6 +614,8 @@ def write_sample_outputs(
     )
     if plan.has_duplicates:
         variants.write_variants_csv(plan, outdir / variants.VARIANTS_FILENAME)
+    if plan.excluded_samples():
+        variants.write_excluded_csv(plan, outdir / variants.EXCLUDED_FILENAME)
     print(f"Sample audit: {audit.summarize(audits)} ({audit.AUDIT_FILENAME})")
     absent = sorted(
         {str(row["sample_id"]) for row in metadata_rows}.difference(a.base_sample_id for a in audits)
@@ -622,9 +649,9 @@ def _add_iap_region_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--region-strategy", default="fixed")
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(prog: str = "hcv-stage") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hcv-stage",
+        prog=prog,
         description="Pipeline stages used by the Nextflow workflow (and by hcv-cluster run).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -633,6 +660,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input", type=Path, required=True)
     p.add_argument("--out-fasta", type=Path, required=True)
     p.add_argument("--out-variants", type=Path, required=True)
+    p.add_argument("--exclude-samples", default=None, metavar="FILE_OR_IDS",
+                   help="Leave these samples out: a file of IDs, or IDs separated by commas")
     p.set_defaults(func=_cmd_resolve_ids)
 
     p = sub.add_parser("plan-genotypes", help="Set aside per-subtype FASTAs that cannot be analysed")
@@ -703,6 +732,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-overlap", type=int, default=None)
     p.add_argument("--extra-tn93-args", default="")
     p.add_argument("--snp-count-threshold", type=int, default=None)
+    p.add_argument("--sample-exclusion", action="store_true",
+                   help="This run left samples out (resolve-ids --exclude-samples): label in a registry kept for such runs")
     p.add_argument("--label-prefix", default=labels.DEFAULT_PREFIX)
     p.add_argument("--label-date", default=None)
     p.add_argument("--out-clusters", type=Path, required=True)
@@ -794,9 +825,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_resolve_ids(args: argparse.Namespace) -> int:
-    _records, plan = resolve_ids(args.input, args.out_fasta, args.out_variants)
-    if plan.has_duplicates:
-        repeats = sum(1 for v in plan.variants if v.status == "dropped_identical_repeat")
+    excluded = variants.read_sample_list(args.exclude_samples) if args.exclude_samples else []
+    _records, plan = resolve_ids(args.input, args.out_fasta, args.out_variants, excluded)
+    if plan.excluded_samples():
+        variants.write_excluded_csv(plan, args.out_variants.with_name(variants.EXCLUDED_FILENAME))
+    repeats = sum(1 for v in plan.variants if v.status == "dropped_identical_repeat")
+    if plan.mixed_sample_ids() or repeats:
         print(
             f"NOTE: repeated FASTA IDs found. {len(plan.mixed_sample_ids())} sample(s) have distinct "
             f"sequences; {repeats} identical repeat(s) dropped."
@@ -897,6 +931,7 @@ def _cmd_label(args: argparse.Namespace) -> int:
             args.min_overlap,
             args.extra_tn93_args,
             args.snp_count_threshold,
+            args.sample_exclusion,
         ),
         prefix=args.label_prefix,
         label_date=args.label_date,
@@ -1002,8 +1037,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def main(argv: Sequence[str] | None = None, prog: str = "hcv-stage") -> int:
+    args = build_parser(prog).parse_args(argv)
     try:
         return args.func(args)
     except (RuntimeError, ValueError, prep.HcvPrepError) as exc:

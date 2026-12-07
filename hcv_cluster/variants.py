@@ -31,6 +31,8 @@ SELECTION_MODES = ("region-coverage", "completeness")
 BASE_SAMPLE_FIELD = "base_sample_id"
 MIXED_INFECTION_FIELD = "mixed_infection"
 VARIANTS_FILENAME = "sequence_variants.csv"
+EXCLUDED = "excluded"
+EXCLUDED_FILENAME = "excluded_samples.csv"
 VARIANT_FIELDS = (
     "sequence_id",
     BASE_SAMPLE_FIELD,
@@ -82,7 +84,11 @@ class VariantPlan:
 
     @property
     def has_duplicates(self) -> bool:
+        """True when the input was changed (repeats resolved or samples excluded), so the resolved FASTA must be used."""
         return bool(self.variants)
+
+    def excluded_samples(self) -> list[VariantRecord]:
+        return [variant for variant in self.variants if variant.status == EXCLUDED]
 
     def base_sample_ids(self) -> dict[str, str]:
         return {variant.sequence_id: variant.sample_id for variant in self.variants}
@@ -126,6 +132,42 @@ def strip_header_tags(records: list[prep.FastaRecord]) -> tuple[list[prep.FastaR
     return out, changed
 
 
+def read_sample_list(spec: str) -> list[str]:
+    """Sample IDs from ``--exclude-samples``: a file (one ID per line, or a CSV with a ``sample_id`` column) or IDs separated by commas.
+
+    A subtype or repeat tag on an ID (``S_1a``) is dropped, as it is on the FASTA's. Blank lines and ``#`` comments are ignored.
+    """
+    path = Path(spec).expanduser()
+    if path.is_file():
+        with path.open(newline="", encoding="utf-8-sig") as handle:
+            lines = [line.rstrip("\r\n") for line in handle if line.strip() and not line.lstrip().startswith("#")]
+        rows = list(csv.reader(lines))
+        column = 0
+        if rows:
+            names = [name.strip().casefold() for name in rows[0]]
+            if "sample_id" in names:
+                column, rows = names.index("sample_id"), rows[1:]
+        ids = [row[column].strip() for row in rows if len(row) > column]
+    elif re.search(r"[/\\]|\.(csv|tsv|txt)$", spec, re.IGNORECASE):
+        raise ValueError(f"--exclude-samples: no such file: {spec}")
+    else:
+        ids = [part.strip() for part in spec.split(",")]
+    cleaned = list(dict.fromkeys(strip_id_tag(i) for i in ids if i))
+    if not cleaned:
+        raise ValueError(f"--exclude-samples: no sample IDs found in {spec}")
+    return cleaned
+
+
+def write_excluded_csv(plan: VariantPlan, path: Path) -> Path:
+    """``sample_id``, ``input_record`` and ``reason`` for each record left out by ``--exclude-samples``."""
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["sample_id", "input_record", "reason"])
+        for variant in sorted(plan.excluded_samples(), key=lambda v: v.input_record):
+            writer.writerow([variant.sample_id, variant.input_record, variant.detail])
+    return path
+
+
 def read_input_records(path: Path) -> list[prep.FastaRecord]:
     """Read FASTA records (plain or .gz) without rejecting repeated identifiers."""
     records: list[prep.FastaRecord] = []
@@ -152,17 +194,31 @@ def read_input_records(path: Path) -> list[prep.FastaRecord]:
     return records
 
 
-def resolve_duplicate_ids(records: list[prep.FastaRecord]) -> VariantPlan:
-    """Drop exact repeats and give distinct same-ID sequences unique variant names."""
+def resolve_duplicate_ids(records: list[prep.FastaRecord], excluded: Iterable[str] = ()) -> VariantPlan:
+    """Drop exact repeats and give distinct same-ID sequences unique variant names.
+
+    Records whose ID is in ``excluded`` are removed first, whatever else is true of them, and kept in the plan as
+    ``excluded`` so the audit can say so.
+    """
+    excluded_ids = set(excluded)
     by_id: dict[str, list[tuple[int, prep.FastaRecord]]] = {}
+    variants: list[VariantRecord] = []
     for index, record in enumerate(records, start=1):
-        by_id.setdefault(record.header.split()[0], []).append((index, record))
-    if all(len(group) == 1 for group in by_id.values()):
+        sample_id = record.header.split()[0]
+        if sample_id in excluded_ids:
+            variants.append(
+                VariantRecord(
+                    sequence_id="", sample_id=sample_id, variant="", n_variants=1, input_record=index,
+                    completeness=completeness(record.sequence), status=EXCLUDED, detail="listed in --exclude-samples",
+                )
+            )
+            continue
+        by_id.setdefault(sample_id, []).append((index, record))
+    if not variants and all(len(group) == 1 for group in by_id.values()):
         return VariantPlan(records=list(records))
 
     existing_ids = set(by_id)
     output: list[prep.FastaRecord] = []
-    variants: list[VariantRecord] = []
     for sample_id, group in by_id.items():
         if len(group) == 1:
             continue

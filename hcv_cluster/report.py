@@ -151,7 +151,7 @@ footer { margin-top: auto; border-top: 1px solid @LINE@; padding-top: 6px; color
 # such a page just enough to fit (never below ``lowest``), before the page is shown and before it is printed.
 def fit_script(lowest: float = 0.85) -> str:
     return (
-        "function fit(){var h=297/25.4*96-6;document.querySelectorAll('.page').forEach(function(p){p.style.zoom='';"
+        "function fit(){var h=(297/25.4*96-6)*0.97;document.querySelectorAll('.page').forEach(function(p){p.style.zoom='';"
         f"var t=p.scrollHeight;if(t>h)p.style.zoom=Math.max({lowest},h/t)}})}}"
         "window.addEventListener('load',fit);window.addEventListener('beforeprint',fit);"
     )
@@ -874,11 +874,13 @@ def build_report(
     ind_col = _pick(fields, indigenous_column, "indigenous")
     date_col = _pick(fields, date_column, "date")
 
-    sequenced = _sequenced_samples(audit)
+    left_out = {r["sample_id"] for r in _read(run_dir / variants.EXCLUDED_FILENAME)}
+    sequenced = _sequenced_samples(audit) - left_out  # samples the run was told to exclude are outside this report
     received = len(sequenced)
     absent: Counter = Counter()
     if sequencing_status is not None:
-        absent, _, status_warnings = _reconcile_status(read_sequencing_status(sequencing_status), sequenced)
+        status = {sample: value for sample, value in read_sequencing_status(sequencing_status).items() if sample not in left_out}
+        absent, _, status_warnings = _reconcile_status(status, sequenced)
         for warning in status_warnings:
             print(f"Warning: {warning}", file=sys.stderr)
     passed = sum(r["overall_status"] == "pass" for r in audit)
@@ -1020,6 +1022,8 @@ def build_report(
         labels = [datetime.date(y, m, 1).strftime("%b") + (f" ’{str(y)[2:]}" if m == 1 or i == 0 else "") for i, (y, m) in enumerate(span)]
         hidden = sum(n for k, n in all_months.items() if k < first)
         range_text = f"Samples collected {datetime.date(*min(all_months), 1):%b %Y} to {datetime.date(*last, 1):%b %Y}"
+        if left_out:
+            range_text += f" · {len(left_out)} sample{'s' if len(left_out) != 1 else ''} left out on request"
         if hidden:  # only the two time charts are windowed; everything else counts every sequence
             range_text += f" · time charts from {datetime.date(*first, 1):%b %Y}"
         earlier = f"; {hidden} earlier not shown" if hidden else ""
@@ -1142,20 +1146,45 @@ def build_report(
     return out
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def add_page_options(parser: argparse.ArgumentParser, prefix: str = "", adv=lambda text: text) -> None:
+    """The options that shape the report's pages, defined once for ``hcv-report`` and ``hcv-cluster run``.
+
+    ``hcv-cluster run`` gives each name the prefix ``report-`` (``--report-network-page``), so the two commands cannot drift
+    apart. ``adv`` marks the help of the options that ``hcv-cluster run`` keeps under ``--help-advanced``.
+    """
+    flag = lambda name: f"--{prefix}{name}"  # noqa: E731
+    parser.add_argument(flag("title"), metavar="STR", default=None, help=adv(f"Report heading (default: {DEFAULT_TITLE})"))
+    parser.add_argument(flag("logo"), type=Path, metavar="FILE", default=None,
+                        help=adv("PNG, JPG or SVG for the top of the page (default: the bundled H2Seq logo)"))
+    parser.add_argument(flag("no-logo"), action="store_true", help=adv("Leave the logo out"))
+    parser.add_argument(flag("network-page"), action="store_true",
+                        help="Add a second page that draws every cluster once, under a heatmap with a row of statistics for each (off by default)")
+    parser.add_argument(flag("network-style"), choices=("heatmap", "panels"), default="heatmap",
+                        help=adv(f"With {flag('network-page')}: every cluster drawn once under a heatmap with a row for each cluster "
+                                 "(heatmap, the default), or four maps coloured by location, age, sex and injecting drug use (panels)"))
+    parser.add_argument(flag("min-cluster-size"), type=int, default=2, metavar="N",
+                        help=adv("Only draw clusters of at least N sequences, on the network page and in the cluster reports (default: 2, every cluster)"))
+    rows = parser.add_mutually_exclusive_group()
+    rows.add_argument(flag("row-ids"), choices=("anonymous", "original"), default="anonymous",
+                      help=adv("In cluster reports: row labels S01, S02... (anonymous, the default) or the original sample IDs, "
+                               "which encode initials and date of birth"))
+    rows.add_argument(flag("no-row-ids"), action="store_true", help=adv("In cluster reports: no row labels"))
+
+
+def main(argv: Sequence[str] | None = None, prog: str = "hcv-report") -> int:
     p = argparse.ArgumentParser(
-        prog="hcv-report",
+        prog=prog,
         description="Write an A4 progress report (HTML) from a finished run's output folder. "
                     "Open it in a browser and click 'Save as PDF', or add --pdf.",
     )
     p.add_argument("run_dir", type=Path, help="Output folder of a finished run")
+    p.add_argument("--version", action="version", version=f"{prog} {__version__}")
     p.add_argument("--out", type=Path, default=None, help=f"Where to write the report (default: RUN_DIR/{REPORT_FILENAME})")
-    p.add_argument("--title", default=DEFAULT_TITLE)
-    p.add_argument("--logo", type=Path, default=None, help="PNG, JPG or SVG for the top of the page (default: the bundled H2Seq logo)")
-    p.add_argument("--no-logo", action="store_true", help="Leave the logo out")
+    add_page_options(p)
     p.add_argument("--pdf", action="store_true", help="Also write a PDF next to the HTML (needs Chrome or Chromium; HCV_CHROME names one)")
     p.add_argument("--registry", type=Path, default=None, metavar="DIR",
-                   help="Cluster label registry: the report is compared with the last one saved to it (default: the registry in your settings)")
+                   help="Cluster label registry to compare with: the report shows what changed since the last report saved to it "
+                        "(default: the registry in your settings). Not where a run saves its labels; that is hcv-cluster run --registry")
     p.add_argument("--save-snapshot", action="store_true",
                    help="Remember this report in the registry, so the next one shows what changed since it")
     p.add_argument("--sequencing-status", type=Path, default=None, metavar="CSV",
@@ -1182,23 +1211,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--min-cell", type=int, default=5, help="Demographic groups with fewer sequences are pooled as 'Other' (default: 5)")
     p.add_argument("--report-date", metavar="YYYY-MM-DD", type=datetime.date.fromisoformat, default=None,
                    help="Date on the page (default: today)")
-    p.add_argument("--network-page", action="store_true",
-                   help="Add a second page that draws every cluster once, under a heatmap with a row of statistics for each (off by default)")
-    p.add_argument("--network-style", choices=("heatmap", "panels"), default="heatmap",
-                   help="With --network-page: every cluster drawn once under a heatmap with a row for each cluster (heatmap, the default), "
-                        "or four maps coloured by location, age, sex and injecting drug use (panels)")
-    p.add_argument("--min-cluster-size", type=int, default=2, metavar="N",
-                   help="Only draw clusters of at least N sequences, on the network page and in the cluster pages (default: 2, every cluster)")
     p.add_argument("--cluster", action="append", metavar="LABEL", default=None,
                    help="Write a page for this cluster (its label or id) instead of the progress report: a heatmap of who is in it, "
                         "a network and a shaded sample-similarity matrix. Repeat for more clusters. The pages are marked confidential")
     p.add_argument("--all-clusters", action="store_true", help="Like --cluster, for every cluster of 2 or more sequences")
-    rows = p.add_mutually_exclusive_group()
-    rows.add_argument("--row-ids", choices=("anonymous", "original"), default="anonymous",
-                      help="With --cluster: row labels S01, S02... (anonymous, the default) or the original sample IDs, "
-                           "which encode initials and date of birth")
-    rows.add_argument("--no-row-ids", action="store_true", help="With --cluster: no row labels")
+    p.add_argument("--testing-timelines", action="store_true",
+                   help="Write a testing timeline for each cluster (or each --cluster) instead of the progress report: for each person, "
+                        "the window between the last negative and the first positive HCV test, earlier tests, and the sample. "
+                        "Needs the test-date columns of the current h2seq_metadata.py. The pages are marked confidential")
     a = p.parse_args(argv)
+    if a.testing_timelines:
+        if a.network_page or a.save_snapshot or a.all_clusters and a.cluster:
+            p.error("--testing-timelines writes its own pages; do not combine it with --network-page, --save-snapshot or both --cluster and --all-clusters")
+        try:
+            from . import testing_timeline
+            written = testing_timeline.build_testing_timelines(
+                a.run_dir, a.cluster, a.out, row_ids=None if a.no_row_ids else a.row_ids, title=a.title, logo=a.logo,
+                no_logo=a.no_logo, date_column=a.date_column, report_date=a.report_date, min_cluster_size=a.min_cluster_size,
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            p.error(str(exc))
+        print(f"Testing timelines written to {written}")
+        if a.pdf:
+            pdf = write_pdf(written, written.with_suffix(".pdf"))
+            print(f"PDF written to {pdf}" if pdf else "No PDF: Chrome or Chromium was not found (set HCV_CHROME), or it failed.")
+        return 0
     cluster_mode = bool(a.cluster) or a.all_clusters
     if cluster_mode and a.network_page:
         p.error("--network-page adds a page to the progress report; --cluster and --all-clusters write the cluster pages alone")
@@ -1220,7 +1257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             from . import cluster_report
             written = cluster_report.build_cluster_report(
                 a.run_dir, a.cluster, a.out, row_ids=None if a.no_row_ids else a.row_ids,
-                title=None if a.title == DEFAULT_TITLE else a.title, logo=a.logo, no_logo=a.no_logo,
+                title=a.title, logo=a.logo, no_logo=a.no_logo,
                 location_column=a.location_column, date_column=a.date_column, age_column=a.age_column, sex_column=a.sex_column,
                 diagnosis_column=a.diagnosis_column, injecting_column=a.injecting_column, indigenous_column=a.indigenous_column,
                 since=a.since, registry=registry, active_months=a.active_months, report_date=a.report_date,
@@ -1232,7 +1269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"PDF written to {pdf}" if pdf else "No PDF: Chrome or Chromium was not found (set HCV_CHROME), or it failed.")
             return 0
         written = build_report(
-            a.run_dir, a.out, title=a.title, logo=a.logo, no_logo=a.no_logo, registry=registry, save_snapshot=a.save_snapshot, sequencing_status=a.sequencing_status, location_column=a.location_column, date_column=a.date_column,
+            a.run_dir, a.out, title=a.title or DEFAULT_TITLE, logo=a.logo, no_logo=a.no_logo, registry=registry, save_snapshot=a.save_snapshot, sequencing_status=a.sequencing_status, location_column=a.location_column, date_column=a.date_column,
             age_column=a.age_column, sex_column=a.sex_column, diagnosis_column=a.diagnosis_column,
             injecting_column=a.injecting_column, indigenous_column=a.indigenous_column, min_cell=a.min_cell, since=a.since,
             chart_from=a.chart_from, chart_months=a.chart_months, active_months=a.active_months, active_only=a.active_only,

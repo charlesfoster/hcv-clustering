@@ -46,6 +46,7 @@ from typing import Collection, Iterator, Mapping
 from . import __version__
 
 DEFAULT_PREFIX = "HCV"
+PREFIX_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,15}")  # no hyphen: a label is PREFIX-YYMM-NNN
 UNASSIGNED = "UNASSIGNED"
 SINGLETON_NOTE = "singleton"
 
@@ -108,10 +109,37 @@ class Registry:
         if known is None:
             self.tracks[track] = encoded
         elif known != encoded:
+            was, now = json.loads(known), dict(definition)
+            if {k: v for k, v in was.items() if k != "sample_exclusion"} == {k: v for k, v in now.items() if k != "sample_exclusion"}:
+                raise RegistryError(
+                    f"Registry track '{track}' was created for runs that {'leave out' if was.get('sample_exclusion') else 'include all'} "
+                    f"samples, but this run {'leaves some out (--exclude-samples)' if now.get('sample_exclusion') else 'includes all'}. "
+                    "Use a separate registry (--registry) for runs with --exclude-samples: in the registry for the full set, "
+                    "the left-out samples would look like samples that disappeared, and clusters would shrink or split."
+                )
             raise RegistryError(
                 f"Registry track '{track}' was created with {known}, but this run uses {encoded}. "
                 "Cluster labels are only valid for the clustering definition that created them; "
                 "use a different registry directory (or track) for a different definition."
+            )
+
+    def check_prefix(self, track: str, prefix: str) -> None:
+        """A prefix is letters, digits and underscores, and a track keeps the prefix its labels already have.
+
+        Two label schemes (for example a full set and one with samples left out) belong in two registries with
+        two prefixes; new labels with a different prefix in one registry would mix them.
+        """
+        if not PREFIX_PATTERN.fullmatch(prefix):
+            raise ValueError(
+                f"label prefix {prefix!r} must start with a letter and use only letters, digits and underscores "
+                "(at most 16 characters): a label is PREFIX-YYMM-NNN"
+            )
+        used = sorted({record.label.rsplit("-", 2)[0] for record in self.labels.values() if record.track == track})
+        if used and prefix not in used:
+            raise RegistryError(
+                f"Registry track '{track}' already names its clusters {', '.join(used)}-YYMM-NNN, but this run uses the "
+                f"prefix '{prefix}'. Use --label-prefix {used[0]} to continue that scheme, or a different registry "
+                "(--registry) for a separate one."
             )
 
     def _next_seq(self) -> int:
@@ -151,6 +179,7 @@ def assign_labels(
     Mutates ``registry``; callers wanting a dry run pass a copy.
     """
     registry.check_definition(track, definition)
+    registry.check_prefix(track, prefix)
     parsed_date = datetime.date.fromisoformat(run_date)
     run_date = parsed_date.isoformat()  # fromisoformat also accepts 20261023 / 2026-W43-5
     yymm = parsed_date.strftime("%y%m")

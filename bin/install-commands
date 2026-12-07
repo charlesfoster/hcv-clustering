@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Put the hcv-cluster commands on your PATH (default folder ~/.local/bin; give another as the argument).
+# Run it once from this checkout. It only makes symlinks, so `hcv-cluster` finds its code and environment here.
+set -euo pipefail
+here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+target="${1:-$HOME/.local/bin}"
+mkdir -p "$target"
+for name in hcv-cluster hcv-report hcv-init hcv-cluster-gui hcv-stage; do
+  ln -sfn "$here/hcv-cluster" "$target/$name"
+  echo "linked $target/$name"
+done
+case ":$PATH:" in
+  *":$target:"*) ;;
+  *) echo "note: $target is not on your PATH; add this line to ~/.zshrc or ~/.bashrc:  export PATH=\"$target:\$PATH\"" ;;
+esac
+echo "Try:  hcv-cluster --help   (the first run sets up the environment, which takes a few minutes)"
